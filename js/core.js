@@ -232,19 +232,30 @@
     return { totalCents: t.totalCents, count: t.count, ratePct: t.ratePct, method: t.method, installmentCents: p.ok ? p.installmentCents : null, firstDue: t.firstDue };
   }
 
-  function createAgreement({ id, sellerId, buyerId, buyerEmail, meta, terms, at, termsHash, reason }) {
+  /** Papel financeiro de quem cria: 'seller' = credor (vai receber) · 'buyer' = devedor (vai pagar). Só esses dois valem. */
+  function normalizeInitiatorRole(x) {
+    if (x === undefined || x === null || x === '') return 'seller';
+    if (x === 'seller' || x === 'buyer') return x;
+    fail('VALIDATION', 'Papel financeiro inválido: use credor (vai receber) ou devedor (vai pagar).');
+  }
+  /** createdBy = quem cria o acordo (default: o vendedor/credor, como sempre foi). Tem de ser uma das duas partes;
+   *  sellerId/buyerId continuam sendo os papéis financeiros. Quem cria já aceita a v1; a outra parte aceita com o papel invertido. */
+  function createAgreement({ id, sellerId, buyerId, buyerEmail, meta, terms, at, termsHash, reason, createdBy }) {
     if (!sellerId) fail('VALIDATION', 'Vendedor obrigatório.');
     if (buyerId && buyerId === sellerId) fail('VALIDATION', 'Comprador e vendedor devem ser pessoas diferentes.');
+    const author = createdBy || sellerId;
+    if (author !== sellerId && author !== buyerId) fail('FORBIDDEN', 'Só uma das partes pode criar o acordo, e só em seu próprio nome.');
+    if (author !== sellerId && !buyerId) fail('VALIDATION', 'Devedor obrigatório.');
     const vm = validateMeta(meta);
     if (vm.billing === 'recurring' && !(terms && terms.mode === 'recurring')) fail('VALIDATION', 'Serviço recorrente exige condições de recorrência.');
     if (vm.billing !== 'recurring' && terms && terms.mode === 'recurring') fail('VALIDATION', 'Condições recorrentes só valem para serviço recorrente.');
     if (vm.billing === 'single' && (terms.count !== 1 || terms.method !== 'none' || terms.downCents || (terms.extras || []).length)) fail('VALIDATION', 'Serviço avulso gera uma única cobrança, sem juros.');
     const ag = {
       id, ...vm, sellerId, buyerId: buyerId || null, buyerEmail: buyerEmail || null,
-      createdBy: sellerId, createdAt: at, status: 'proposed', versions: [], currentVersion: null, terms: null,
+      createdBy: author, createdAt: at, status: 'proposed', versions: [], currentVersion: null, terms: null,
       schedule: [], early: [], origins: [], consolidatedInto: null, notes: [], delays: [],
     };
-    ag.versions.push({ no: 1, authorId: sellerId, at, kind: 'proposal', terms: normalizeTerms(terms), termsHash, reason: cleanText(reason || 'Criação do acordo', 300), before: null, status: 'pending', acceptedBy: [{ userId: sellerId, at, termsHash }] });
+    ag.versions.push({ no: 1, authorId: author, at, kind: 'proposal', terms: normalizeTerms(terms), termsHash, reason: cleanText(reason || 'Criação do acordo', 300), before: null, status: 'pending', acceptedBy: [{ userId: author, at, termsHash }] });
     return ag;
   }
   function canRenegotiate(ag) {
@@ -989,7 +1000,7 @@
   return {
     PactoError, fail, brtDate, brtMonth, BRT_TZ, approvedAtOf, receiptMonth, receivedInMonth, isISODate, plusMonths, plusDays, addPeriod, daysBetween, parseMoney, cleanText, isEmail,
     calcPlan, compareReference, isParty, roleOf, counterpartOf, assertParty, openBalance, totals, installmentStatus, remainingOf, OPEN,
-    createAgreement, proposeVersion, respondVersion, pendingVersion, summarizeTerms, normalizeTerms,
+    createAgreement, normalizeInitiatorRole, proposeVersion, respondVersion, pendingVersion, summarizeTerms, normalizeTerms,
     sniffType, validateAttachment, MAX_FILE, ALLOWED_TYPES, MAX_CENTS, reportPayment, reviewPayment,
     earlyEligible, earlyCalc, proposeEarly, respondEarly, reportEarlyPayment, reviewEarlyPayment, releaseEarlyLocks, activeEarly,
     consolidationEligible, consolidationSnapshot, consolidationPreview, proposeConsolidation, respondConsolidation,

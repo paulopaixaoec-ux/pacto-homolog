@@ -11,7 +11,7 @@
     host: null, enabled: false, list: [],
     ctx: (function () { try { return sessionStorage.getItem('pacto8:ctx') || 'pessoal'; } catch { return 'pessoal'; } })(),
     area: (function () { try { return sessionStorage.getItem('pacto8:area') || null; } catch { return null; } })(),
-    contacts: null, appts: null, quotes: null, wags: [], fields: {}, form: null, passo: 1, diaSel: null,
+    contacts: null, appts: null, quotes: null, wags: [], fields: {}, form: null, passo: 1, diaSel: null, drafts: {}, saved: null, clientQ: '',
   };
   const persist = () => { try { sessionStorage.setItem('pacto8:ctx', ST.ctx); if (ST.area) sessionStorage.setItem('pacto8:area', ST.area); } catch {} };
   const api = () => ST.host && ST.host.api;
@@ -78,7 +78,7 @@
       h('ul', null, bullets.map((b) => h('li', null, icon('check', 14), b))),
       extra || null,
       h('span', { class: 'px-exp-go' }, 'Entrar no ' + nome, icon('right', 16)));
-    return h('div', { class: 'px-welcome' }, h('div', { class: 'px-welcome-in' },
+    return h('div', { class: 'px-welcome' }, ST.host.canBack && ST.host.canBack() ? h('div', { class: 'back-row px-welcome-back' }, h('button', { class: 'link-btn back-btn', type: 'button', 'data-repeat': '1', on: { click: () => ST.host.back() } }, icon('left', 16), 'Voltar')) : null, h('div', { class: 'px-welcome-in' },
       h('span', { class: 'logo px-logo with-tag', role: 'img', 'aria-label': 'PACTOX' }, brandMark(46), h('span', { class: 'logo-text' }, h('span', { class: 'logo-word', text: 'PACTOX' }), h('span', { class: 'logo-tag', text: 'O combinado tem valor.' }))),
       h('h1', { text: 'Como você quer usar o PACTOX?' }),
       h('p', { class: 'px-lead', text: 'É a mesma conta e o mesmo login. Você troca quando quiser, pelo seletor no topo.' }),
@@ -99,7 +99,7 @@
         if (emp()) await api().ws('ws.updateProfile', { workspaceId: emp().id, areas: F.areas, name: F.name || emp().name });
         else await api().ws('ws.createEmpresas', { name: F.name || 'Meu negócio', areas: F.areas, cnpj: F.cnpj || undefined });
         await boot(); ST.area = F.areas[0]; ST.ctx = 'empresas'; persist(); invalidate(); await refreshLists(); toast('PX PRO pronto.'); ST.host.go('#/inicio');
-      } catch (e) { toast(e.message || 'Não foi possível salvar.', 'err'); }
+      } catch (e) { err(e, { write: true, what: 'áreas' }); }
     };
     return h('div', { class: 'px-areas' },
       h('p', { class: 'px-lead', text: 'Marque uma ou mais áreas. A tela inicial, os campos do cliente e a agenda se ajustam a cada uma.' }),
@@ -135,63 +135,183 @@
       h('div', { class: 'note ok' }, icon('layers', 16), 'Os acordos deste espaço usam o mesmo motor do PACTOX (aceite, parcelas, comprovantes). A contraparte vê só o acordo, nunca a ficha ou a agenda.'));
   }
 
+  /* ---------- clientes e alunos (t104u): cadastro organizado, confirmação só depois do servidor, sem duplicar, com Voltar e rascunho ---------- */
+  const R = () => root.PactoRes;
+  const digits = (v) => String(v || '').replace(/\D/g, '');
+  const isMail = (v) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v || '').trim());
+  function maskPhone(v) {
+    v = String(v || ''); if (v.trim().startsWith('+')) return v.slice(0, 22);
+    const d = digits(v).slice(0, 11); if (!d) return '';
+    if (d.length <= 2) return '(' + d;
+    if (d.length <= 6) return '(' + d.slice(0, 2) + ') ' + d.slice(2);
+    if (d.length <= 10) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 6) + '-' + d.slice(6);
+    return '(' + d.slice(0, 2) + ') ' + d.slice(2, 7) + '-' + d.slice(7);
+  }
+  const TAGLBL = { cliente: 'Cliente', fornecedor: 'Fornecedor', parceiro: 'Parceiro' };
+  const err = (e, o = {}) => { if (ST.host && ST.host.err) ST.host.err(e, o); else toast((e && e.message) || 'Não foi possível concluir.', 'err'); };
+  /* rascunho do cadastro: fica em memória e (sem os campos sensíveis) no sessionStorage, para sobreviver a bloqueio de tela, troca de tela e recarga */
+  const DRAFT_KEY = 'pactox:draft:cliente';
+  function readDrafts() { try { const o = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || '{}'); return o && o.ws === wsId() ? (o.items || {}) : {}; } catch { return {}; } }
+  function writeDrafts() {
+    try {
+      const items = {}; Object.keys(ST.drafts).forEach((k) => { const f = ST.drafts[k]; if (!f || f.saved) return; const fich = {}; Object.keys(f.fichas || {}).forEach((a) => { fich[a] = { data: f.fichas[a].data || {} }; });
+        items[k] = { displayName: f.displayName, email: f.email, phoneHint: f.phoneHint, tags: f.tags, fichas: fich, requestId: f.requestId, savedId: f.savedId || null, dirty: !!f.dirty }; });
+      if (Object.keys(items).length) sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ ws: wsId(), items })); else sessionStorage.removeItem(DRAFT_KEY);
+    } catch {}
+  }
+  function blankForm() { return { displayName: '', email: '', phoneHint: '', tags: ['cliente'], fichas: {}, requestId: R().uuid(), savedId: null, dirty: false, errors: {}, saving: false, dup: null }; }
+  function draftFor(id) {
+    if (!ST.drafts) ST.drafts = {};
+    if (!ST.drafts[id]) {
+      const saved = readDrafts()[id];
+      if (saved) { const f = blankForm(); Object.assign(f, saved); f.fichas = f.fichas || {}; f.errors = {}; ST.drafts[id] = f; }
+      else if (id === 'novo') ST.drafts[id] = blankForm();
+      else { const c = (ST.contacts || []).find((x) => x.id === id); if (!c) return null; ST.drafts[id] = Object.assign(blankForm(), { id, displayName: c.displayName, email: c.email || '', phoneHint: c.phoneHint || '', tags: (c.tags || ['cliente']).slice() }); }
+    }
+    return ST.drafts[id];
+  }
+  const clearDraft = (id) => { if (ST.drafts) delete ST.drafts[id]; writeDrafts(); };
+  const fichaOf = (F, a) => (F.fichas[a.id] = F.fichas[a.id] || { data: {}, sensitive: {} });
+
   function clientes() {
-    const a = A(), list = ST.contacts || [];
-    const openNew = () => { ST.form = { displayName: '', email: '', phoneHint: '', tags: ['cliente'] }; ST.host.go('#/cliente/novo'); };
+    const a = A(), all = ST.contacts || [], q = (ST.clientQ || '').trim().toLowerCase();
+    const list = q ? all.filter((c) => (c.displayName + ' ' + (c.email || '') + ' ' + (c.phoneHint || '')).toLowerCase().includes(q)) : all;
+    const draftNovo = ST.drafts && ST.drafts.novo && ST.drafts.novo.dirty && !ST.drafts.novo.saved;
+    const openNew = () => { ST.saved = null; ST.host.go('#/cliente/novo'); };
+    const term = a.termos.cliente.toLowerCase();
     return h('div', { class: 'px-stack' },
-      h('div', { class: 'note ok' }, icon('handshake', 16), a.termos.clientes + ' ficam na sua Minha Rede deste espaço. Não existe busca pública.'),
-      h('div', { class: 'px-actions' }, h('button', { class: 'btn lime sm', on: { click: openNew } }, icon('plus', 16), 'Novo ' + a.termos.cliente.toLowerCase())),
-      card(list.length ? h('ul', { class: 'px-list' }, list.map((c) => h('li', { class: 'px-row tall', on: { click: () => ST.host.go('#/cliente/' + c.id) } }, avatar({ name: c.displayName }, 40),
-        h('span', { class: 'px-row-main' }, h('b', { text: c.displayName }), h('small', { text: c.email || 'sem e-mail' })), icon('right', 16)))) : h('p', { class: 'small muted', text: 'Nenhum contato ainda.' })));
+      h('div', { class: 'px-c-bar' },
+        h('div', { class: 'px-c-search' }, icon('search', 16), h('input', { type: 'search', class: 'px-c-q', 'aria-label': 'Buscar ' + a.termos.clientes.toLowerCase(), placeholder: 'Buscar por nome, e-mail ou telefone', value: ST.clientQ || '', autocomplete: 'off', on: { input: (e) => { ST.clientQ = e.target.value; const pos = e.target.selectionStart; ST.host.render(); const n = document.querySelector('.px-c-q'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch {} } } } })),
+        h('button', { class: 'btn lime sm', type: 'button', on: { click: openNew } }, icon('plus', 16), 'Novo ' + term)),
+      draftNovo ? h('div', { class: 'note warn px-c-draft' }, icon('clock', 16), h('span', { text: 'Você deixou um cadastro pela metade. Os dados estão guardados.' }), h('button', { class: 'link-btn', type: 'button', on: { click: openNew } }, 'Continuar')) : null,
+      card(h('div', { class: 'px-c-count small muted', text: all.length ? (list.length + (q ? ' de ' + all.length : '') + ' ' + (list.length === 1 ? term : a.termos.clientes.toLowerCase())) : '' }),
+        list.length ? h('ul', { class: 'px-list' }, list.map((c) => h('li', { class: 'px-row tall', tabindex: '0', role: 'link', on: { click: () => ST.host.go('#/cliente/' + c.id), keydown: (e) => { if (e.key === 'Enter') ST.host.go('#/cliente/' + c.id); } } }, avatar({ name: c.displayName }, 44),
+          h('span', { class: 'px-row-main' }, h('b', { text: c.displayName }), h('small', { text: [c.email, c.phoneHint].filter(Boolean).join(' · ') || 'sem e-mail ou telefone' })),
+          (c.tags || []).filter((t) => t !== 'cliente').map((t) => h('span', { class: 'pill muted', text: TAGLBL[t] || t })), icon('right', 16))))
+          : h('div', { class: 'px-c-empty' }, icon('users', 28), h('b', { text: q ? 'Nada encontrado' : 'Nenhum ' + term + ' ainda' }), h('small', { text: q ? 'Tente outro nome, e-mail ou telefone.' : 'Cadastre o primeiro para agendar e criar orçamentos.' }), q ? null : h('button', { class: 'btn lime sm', type: 'button', on: { click: openNew } }, icon('plus', 16), 'Cadastrar ' + term))));
+  }
+
+  function savedPanel() {
+    const a = A(), S2 = ST.saved, term = a.termos.cliente.toLowerCase();
+    const again = () => { ST.saved = null; ST.drafts.novo = blankForm(); writeDrafts(); ST.host.render(); setTimeout(() => { const n = document.getElementById('px-name'); if (n) n.focus(); }, 60); };
+    const act = (ico, label, sub, fn, cls) => h('button', { class: ['px-ok-act', cls], type: 'button', on: { click: fn } }, h('span', { class: 'px-ok-ico' }, icon(ico, 20)), h('span', { class: 'px-ok-txt' }, h('b', { text: label }), sub ? h('small', { text: sub }) : null), icon('right', 16));
+    return h('div', { class: 'px-stack px-narrow px-saved' },
+      h('section', { class: 'glass px-card px-ok-card', role: 'status', 'aria-live': 'polite' },
+        h('div', { class: 'px-ok-badge' }, icon('check', 30)),
+        h('h2', { text: 'Cadastro realizado com sucesso' }),
+        h('div', { class: 'px-ok-who' }, avatar({ name: S2.name }, 56), h('div', null, h('b', { text: S2.name }), h('small', { text: [S2.email, S2.phone].filter(Boolean).join(' · ') || a.termos.cliente + ' · ' + a.curto })))),
+      h('div', { class: 'px-ok-acts' },
+        act('plus', 'Cadastrar outro ' + term, 'Limpa os campos e continua aqui', again, 'primary'),
+        act('users', 'Voltar para a listagem', a.termos.clientes, () => { ST.saved = null; ST.host.go('#/clientes'); }),
+        act('eye', 'Visualizar cadastro', 'Ver e editar a ficha completa', () => { ST.saved = null; ST.host.go('#/cliente/' + S2.id); }),
+        act('list', 'Criar orçamento', 'Já com este cadastro escolhido', () => { ST.saved = null; ST.form = null; ST.passo = 1; ST.form = { contactId: S2.id }; ST.host.go('#/orcamento'); }),
+        act('calendar', 'Agendar atendimento', 'Já com este cadastro escolhido', () => { ST.saved = null; ST.apptForm = { appt: true, contactId: S2.id, kind: a.tiposCompromisso[0] || 'Compromisso', start: '', dur: 60 }; ST.host.go('#/agenda'); })));
   }
 
   function cliente(id) {
     const a = A();
     const isNew = id === 'novo';
-    const c = isNew ? (ST.form || { displayName: '', email: '', tags: ['cliente'] }) : (ST.contacts || []).find((x) => x.id === id);
-    if (!isNew && !c) return h('p', { class: 'muted', text: 'Contato não encontrado.' });
-    const F = isNew ? c : (ST.form && ST.form.id === id ? ST.form : (ST.form = { id, displayName: c.displayName, email: c.email || '', phoneHint: c.phoneHint || '', tags: c.tags || ['cliente'] }));
+    if (isNew && ST.saved) return savedPanel();
+    if (!isNew && !(ST.contacts || []).find((x) => x.id === id) && !(ST.drafts && ST.drafts[id])) return h('div', { class: 'px-stack' }, h('p', { class: 'muted', text: ST.contacts ? 'Cadastro não encontrado.' : 'Carregando…' }));
+    const F = draftFor(id); if (!F) return h('p', { class: 'muted', text: 'Cadastro não encontrado.' });
+    const fich = fichaOf(F, a);
+    // ficha já gravada no servidor (carrega uma vez; o que a pessoa já digitou tem prioridade)
     if (!isNew && ST.fields[id] === undefined && !ST._loadingFields) {
       ST._loadingFields = true;
       api().px('contacts.fields', { workspaceId: wsId(), contactId: id }).then((r) => {
-        ST.fields[id] = Array.isArray(r) ? r : [];
-        ST._loadingFields = false;
-        const got = ST.fields[id].find((f) => f.areaId === a.id) || { data: {}, sensitive: {} };
-        if (ST.form && ST.form.id === id) {
-          ST.form.data = { ...got.data, ...(ST.form.data || {}) };
-          ST.form.sensitive = { ...got.sensitive, ...(ST.form.sensitive || {}) };
-        }
+        ST.fields[id] = Array.isArray(r) ? r : []; ST._loadingFields = false;
+        ST.fields[id].forEach((f) => { const t = fichaOf(F, { id: f.areaId }); t.data = { ...f.data, ...t.data }; t.sensitive = { ...f.sensitive, ...t.sensitive }; });
         ST.host.render();
-      }).catch(() => { ST.fields[id] = []; ST._loadingFields = false; });
+      }).catch((e) => { ST.fields[id] = []; ST._loadingFields = false; err(e, { what: 'cadastro', retry: () => { ST.fields[id] = undefined; ST.host.render(); } }); });
     }
-    const fields = (!isNew && ST.fields[id]) || [];
-    const cur = fields.find((f) => f.areaId === a.id) || { data: {}, sensitive: {} };
-    if (!ST.form) ST.form = F;
-    if (!ST.form.data) { ST.form.data = { ...cur.data }; ST.form.sensitive = { ...cur.sensitive }; }
-    const save = async () => {
+    const touch = () => { F.dirty = true; writeDrafts(); };
+    const E = F.errors || (F.errors = {});
+    const errEl = {}; const setErr = (k, msg) => { if (msg) E[k] = msg; else delete E[k]; const n = errEl[k]; if (n) { n.textContent = msg || ''; n.parentElement.classList.toggle('bad', !!msg); const inp = n.parentElement.querySelector('input,textarea'); if (inp) inp.setAttribute('aria-invalid', msg ? 'true' : 'false'); } };
+    const fld = (k, label, input, hint) => { const hint2 = h('small', { class: 'hint', text: hint || '' }); const e2 = h('small', { class: 'px-f-err', role: 'alert', text: E[k] || '' }); errEl[k] = e2; const box = h('div', { class: ['field px-f', E[k] && 'bad'] }, h('label', { for: input.id, text: label }), input, hint ? hint2 : null, e2); return box; };
+    const av = avatar({ name: F.displayName || '?' }, 72);
+    const refreshAv = () => { const n = avatar({ name: F.displayName || '?' }, 72); av.replaceChildren(...n.childNodes); av.style.background = n.style.background; };
+    const nameIn = h('input', { id: 'px-name', value: F.displayName, maxlength: '80', autocomplete: 'off', autocapitalize: 'words', enterkeyhint: 'next', placeholder: 'Nome completo', 'aria-required': 'true', on: { input: (e) => { F.displayName = e.target.value; touch(); refreshAv(); if (E.name) setErr('name', ''); } } });
+    const mailIn = h('input', { id: 'px-mail', type: 'email', inputmode: 'email', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', enterkeyhint: 'next', value: F.email, placeholder: 'nome@exemplo.com', on: { input: (e) => { F.email = e.target.value; touch(); if (E.email) setErr('email', ''); F.dup = null; } } });
+    const telIn = h('input', { id: 'px-tel', type: 'tel', inputmode: 'tel', autocomplete: 'off', enterkeyhint: 'done', value: maskPhone(F.phoneHint), placeholder: '(11) 91234-5678', on: { input: (e) => { const m = maskPhone(e.target.value); if (m !== e.target.value) e.target.value = m; F.phoneHint = m; touch(); if (E.tel) setErr('tel', ''); F.dup = null; } } });
+    const tagBtn = (t) => h('button', { class: 'chip', type: 'button', 'data-repeat': '1', 'aria-pressed': String(F.tags.includes(t)), on: { click: (e) => { const on = F.tags.includes(t); if (on && F.tags.length === 1) return; F.tags = on ? F.tags.filter((x) => x !== t) : [...F.tags, t]; e.currentTarget.setAttribute('aria-pressed', String(!on)); touch(); } } }, t === 'cliente' ? a.termos.cliente : TAGLBL[t]);
+    const campos = a.camposCliente || [];
+    const fichaInput = (f) => {
+      const store = () => (f.sensivel ? (fich.sensitive = fich.sensitive || {}) : (fich.data = fich.data || {}));
+      const inp = h('input', { id: 'px-f-' + f.k, value: store()[f.k] || '', maxlength: '300', placeholder: f.ex || '', autocomplete: 'off', on: { input: (e) => { store()[f.k] = e.target.value; touch(); } } });
+      return h('div', { class: 'field px-f' }, h('label', { for: inp.id }, f.label, f.sensivel ? h('span', { class: 'px-lock' }, icon('lock', 12), 'só você vê') : null), inp);
+    };
+
+    // ----- validação e gravação -----
+    const validate = () => {
+      let first = null; const bad = (k, m, el) => { setErr(k, m); if (!first) first = el; };
+      const n = String(F.displayName || '').trim(); if (!n) bad('name', 'Informe o nome.', nameIn); else if (n.length > 80) bad('name', 'Use até 80 letras no nome.', nameIn); else setErr('name', '');
+      const em = String(F.email || '').trim(); if (em && !isMail(em)) bad('email', 'Esse e-mail parece incompleto. Exemplo: nome@exemplo.com', mailIn); else setErr('email', '');
+      const ph = digits(F.phoneHint); if (F.phoneHint && (ph.length < 8 || ph.length > 15)) bad('tel', 'Telefone incompleto. Use DDD e número.', telIn); else setErr('tel', '');
+      if (first) { first.focus(); try { first.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch {} }
+      return !first;
+    };
+    const localDup = () => {
+      const em = String(F.email || '').trim().toLowerCase(), ph = digits(F.phoneHint);
+      return (ST.contacts || []).find((c) => c.id !== F.savedId && c.id !== id && ((em && (c.email || '').toLowerCase() === em) || (ph.length >= 8 && digits(c.phoneHint) === ph))) || null;
+    };
+    const saveBtn = h('button', { class: 'btn lime px-save', type: 'button', id: 'px-save' });
+    const setBusy = (on) => { F.saving = on; saveBtn.disabled = on; saveBtn.replaceChildren(on ? h('span', { class: 'px-spin', 'aria-hidden': 'true' }) : icon('check', 18), on ? 'Salvando…' : (isNew ? 'Salvar cadastro' : 'Salvar alterações')); };
+    const save = async (opts = {}) => {
+      if (F.saving) return; // duplo toque: a segunda ativação é ignorada
+      if (!validate()) return;
+      if (isNew && !F.savedId && !opts.allowDuplicate) {
+        if (!ST.contacts) { try { await loadContacts(); } catch {} }
+        const d = localDup(); if (d) { F.dup = { existingId: d.id, existingName: d.displayName, field: (F.email && (d.email || '').toLowerCase() === String(F.email).trim().toLowerCase()) ? 'email' : 'phone' }; ST.host.render(); return; }
+      }
+      F.dup = null; setBusy(true);
       try {
-        const up = await api().px('contacts.upsert', { workspaceId: wsId(), id: isNew ? undefined : id, displayName: F.displayName, email: F.email || undefined, phoneHint: F.phoneHint || undefined, tags: F.tags });
-        if (a.camposCliente && a.camposCliente.length) {
-          const data = {}, sensitive = {};
-          a.camposCliente.forEach((f) => { const v = (ST.form.data && ST.form.data[f.k]) || ''; if (f.sensivel) sensitive[f.k] = v; else data[f.k] = v; });
+        const body = { workspaceId: wsId(), displayName: String(F.displayName).trim(), email: String(F.email || '').trim() || undefined, phoneHint: String(F.phoneHint || '').trim() || undefined, tags: F.tags };
+        let up;
+        if (isNew && !F.savedId) up = await api().px('contacts.upsert', { ...body, requestId: F.requestId, allowDuplicate: opts.allowDuplicate === true ? true : undefined });
+        else up = await api().px('contacts.upsert', { ...body, id: F.savedId || id });
+        F.savedId = up.id; writeDrafts();
+        if (campos.length) { // a ficha é gravada com o id do servidor; se ela falhar, o cadastro NÃO é refeito (só a ficha é repetida)
+          const data = {}, sensitive = {}; campos.forEach((f) => { const v = (f.sensivel ? (fich.sensitive || {}) : (fich.data || {}))[f.k] || ''; if (f.sensivel) sensitive[f.k] = v; else data[f.k] = v; });
           await api().px('contacts.setFields', { workspaceId: wsId(), contactId: up.id, areaId: a.id, data, sensitive });
         }
-        ST.contacts = null; ST.fields = {}; ST.form = null; toast('Contato salvo.'); ST.host.go('#/cliente/' + up.id); await refreshLists(); ST.host.render();
-      } catch (e) { toast(e.message, 'err'); }
+        // conferência: só confirma depois de reler do servidor e achar o cadastro
+        ST.contacts = null; ST.fields = {}; let seen = true;
+        try { const l = await loadContacts(); seen = !!(l || []).find((c) => c.id === up.id); } catch { seen = true; /* a gravação já foi confirmada pelo servidor; a lista atualiza depois */ }
+        if (!seen) throw Object.assign(new Error('não conferido'), { code: 'NETWORK' });
+        setBusy(false);
+        if (isNew) { ST.saved = { id: up.id, name: up.displayName, email: up.email, phone: up.phoneHint }; clearDraft('novo'); }
+        else { F.dirty = false; writeDrafts(); toast('Alterações salvas.'); }
+        Promise.resolve(refreshLists()).catch(() => {}); // atualiza as outras listas sem redesenhar a tela
+        ST.host.render();
+      } catch (e) {
+        setBusy(false);
+        if (e && e.code === 'DUPLICATE_CONTACT') { const d = e.details || {}; F.dup = { existingId: d.existingId, existingName: d.existingName, field: d.field || 'email' }; ST.host.render(); return; }
+        err(e, { write: true, what: 'cadastro', retry: () => save(opts) }); // seguro repetir: o servidor reconhece o mesmo pedido (requestId) e a ficha é idempotente
+      }
     };
-    return h('div', { class: 'px-grid' },
-      h('section', { class: 'glass px-card px-client-head px-span' }, avatar({ name: F.displayName || '?' }, 64),
-        h('div', { style: { flex: 1 } },
-          h('label', null, 'Nome', h('input', { class: 'field', value: F.displayName, on: { input: (e) => { F.displayName = e.target.value; } } })),
-          h('label', null, 'E-mail (para orçamento virar acordo)', h('input', { class: 'field', type: 'email', value: F.email, on: { input: (e) => { F.email = e.target.value; } } })),
-          h('label', null, 'Telefone (opcional)', h('input', { class: 'field', value: F.phoneHint || '', on: { input: (e) => { F.phoneHint = e.target.value; } } }))),
-        h('div', { class: 'px-actions' }, h('button', { class: 'btn lime sm', on: { click: save } }, icon('check', 16), 'Salvar'),
-          !isNew ? h('button', { class: 'btn sm ghost', on: { click: () => { ST.form = { contactId: id, quote: null }; ST.host.go('#/orcamento'); } } }, icon('list', 16), 'Orçamento') : null,
-          !isNew ? h('button', { class: 'btn sm ghost', on: { click: () => ST.host.go('#/agenda') } }, icon('calendar', 16), 'Agendar') : null)),
-      a.camposCliente && a.camposCliente.length ? card(head('Ficha de ' + a.curto.toLowerCase()),
-        h('dl', { class: 'px-dl' }, a.camposCliente.map((f) => [h('dt', null, f.label, f.sensivel ? h('span', { class: 'px-lock' }, icon('lock', 12), 'só você vê') : null),
-          h('dd', null, h('input', { class: 'field', value: (f.sensivel ? (ST.form.sensitive || {})[f.k] : (ST.form.data || {})[f.k]) || '', placeholder: f.ex || '', on: { input: (e) => { if (f.sensivel) { ST.form.sensitive = ST.form.sensitive || {}; ST.form.sensitive[f.k] = e.target.value; } else { ST.form.data = ST.form.data || {}; ST.form.data[f.k] = e.target.value; } } } }))])),
-        a.camposCliente.some((f) => f.sensivel) ? h('div', { class: 'note warn', style: { marginTop: '10px' } }, icon('shield', 16), 'Anote só o que o cliente informou e permitiu. Esse campo nunca vai para a outra parte nem para o PX CORE.') : null) : null);
+    saveBtn.addEventListener('click', () => save());
+    setBusy(false);
+    const dupBox = F.dup ? h('div', { class: 'note warn px-dup', role: 'alert' }, icon('alert', 16),
+      h('div', { class: 'px-dup-in' }, h('b', { text: F.dup.field === 'phone' ? 'Já existe um cadastro com este telefone' : 'Já existe um cadastro com este e-mail' }),
+        h('span', { text: (F.dup.existingName ? F.dup.existingName + ' já está na sua lista.' : 'Já está na sua lista.') + (F.dup.field === 'phone' ? ' Pode ser a mesma pessoa.' : '') }),
+        h('div', { class: 'px-dup-acts' },
+          F.dup.existingId ? h('button', { class: 'btn sm ghost', type: 'button', on: { click: () => ST.host.go('#/cliente/' + F.dup.existingId) } }, icon('eye', 14), 'Abrir o cadastro existente') : null,
+          F.dup.field === 'phone' ? h('button', { class: 'btn sm', type: 'button', on: { click: () => { save({ allowDuplicate: true }); } } }, 'Salvar mesmo assim') : h('button', { class: 'btn sm ghost', type: 'button', on: { click: () => { F.dup = null; ST.host.render(); setTimeout(() => mailIn.focus(), 50); } } }, 'Corrigir o e-mail')))) : null;
+    const created = !isNew && (ST.contacts || []).find((x) => x.id === id);
+    return h('div', { class: 'px-form-page px-grid' },
+      h('section', { class: 'glass px-card px-f-head px-span' }, av,
+        h('div', { class: 'px-f-head-in' }, h('small', { class: 'px-f-kick', text: isNew ? 'Novo cadastro · ' + a.termos.cliente : 'Cadastro · ' + a.termos.cliente }),
+          fld('name', 'Nome', nameIn),
+          h('div', { class: 'px-f-tags', role: 'group', 'aria-label': 'Tipo de contato' }, ['cliente', 'fornecedor', 'parceiro'].map(tagBtn)))),
+      !isNew ? h('section', { class: 'glass px-card px-quick' },
+        h('button', { class: 'px-quick-btn', type: 'button', on: { click: () => { ST.form = { contactId: id }; ST.passo = 1; ST.host.go('#/orcamento'); } } }, h('span', { class: 'px-quick-ico' }, icon('list', 18)), h('span', { text: 'Criar orçamento' })),
+        h('button', { class: 'px-quick-btn', type: 'button', on: { click: () => { ST.apptForm = { appt: true, contactId: id, kind: a.tiposCompromisso[0] || 'Compromisso', start: '', dur: 60 }; ST.host.go('#/agenda'); } } }, h('span', { class: 'px-quick-ico' }, icon('calendar', 18)), h('span', { text: 'Agendar atendimento' }))) : null,
+      card(head('Contato', h('span', { class: 'pill muted', text: 'opcional' })), fld('email', 'E-mail', mailIn, 'Necessário para o orçamento virar acordo.'), fld('tel', 'Telefone', telIn, 'Com DDD. Só você vê.'), dupBox),
+      campos.length ? card(head('Ficha · ' + a.curto), h('div', { class: 'px-f-fichas' }, campos.map(fichaInput)),
+        campos.some((f) => f.sensivel) ? h('div', { class: 'note warn', style: { marginTop: '8px' } }, icon('shield', 16), 'Anote só o que o cliente informou e permitiu. Campos “só você vê” nunca vão para a outra parte nem para o PX CORE.') : null) : null,
+      h('div', { class: 'px-savebar px-span' }, saveBtn,
+        h('button', { class: 'btn ghost', type: 'button', on: { click: () => (ST.host.back ? ST.host.back() : ST.host.go('#/clientes')) } }, isNew ? 'Cancelar' : 'Voltar'),
+        h('span', { class: 'px-savehint small muted', text: F.dirty ? 'Rascunho guardado neste aparelho.' : (created ? 'Cadastrado em ' + new Date(created.createdAt).toLocaleDateString('pt-BR') : '') })));
   }
 
   function agenda() {
@@ -199,15 +319,17 @@
     const byDay = {};
     list.forEach((x) => { const d = new Date(x.startsAt).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }); (byDay[d] = byDay[d] || []).push(x); });
     const days = Object.keys(byDay).sort();
-    const F = ST.form && ST.form.appt ? ST.form : (ST.form = { appt: true, contactId: (ST.contacts && ST.contacts[0] && ST.contacts[0].id) || '', kind: a.tiposCompromisso[0] || 'Compromisso', start: '', dur: 60 });
+    const F = ST.apptForm && ST.apptForm.appt ? ST.apptForm : (ST.apptForm = { appt: true, contactId: (ST.contacts && ST.contacts[0] && ST.contacts[0].id) || '', kind: a.tiposCompromisso[0] || 'Compromisso', start: '', dur: 60 });
     const save = async () => {
+      if (F.busy) return; // toque duplo / reenvio: um agendamento por vez
       try {
         if (!F.contactId || !F.start) { toast('Escolha o contato e o horário.', 'err'); return; }
+        F.busy = true;
         const start = new Date(F.start);
         const end = new Date(start.getTime() + (Number(F.dur) || 60) * 60000);
         await api().px('appointments.upsert', { workspaceId: wsId(), contactId: F.contactId, areaId: a.id, kind: F.kind || 'Compromisso', startsAt: start.toISOString(), endsAt: end.toISOString() });
-        ST.appts = null; ST.form = null; toast('Compromisso agendado.'); await refreshLists(); ST.host.render();
-      } catch (e) { toast(e.message, 'err'); }
+        ST.appts = null; ST.apptForm = null; toast('Compromisso agendado.'); await refreshLists(); ST.host.render();
+      } catch (e) { F.busy = false; err(e, { write: true, what: 'agenda' }); }
     };
     return h('div', { class: 'px-stack' },
       h('div', { class: 'px-legend' }, (a.tiposCompromisso || []).map((t) => h('span', { class: 'chip sm', text: t }))),
@@ -241,19 +363,24 @@
     const contact = (ST.contacts || []).find((c) => c.id === F.contactId);
     const goStep = (n) => { F.passo = n; ST.passo = n; ST.host.render(); };
     const enviar = async () => {
+      if (F.busy) return; // toque duplo: um envio por vez
       try {
         if (!F.contactId) { toast('Escolha o cliente.', 'err'); return; }
         if (!F.firstDue) { toast('Informe o primeiro vencimento.', 'err'); return; }
-        const q = await api().px('quotes.upsert', { workspaceId: wsId(), contactId: F.contactId, areaId: a.id, title: F.title, items: F.items, installments: Number(F.installments) || 1, downPaymentCents: Number(F.downPaymentCents) || 0, firstDue: F.firstDue, downDue: F.downPaymentCents ? F.firstDue : undefined });
+        F.busy = true;
+        const q = await api().px('quotes.upsert', { workspaceId: wsId(), id: F.draftQuoteId || undefined, contactId: F.contactId, areaId: a.id, title: F.title, items: F.items, installments: Number(F.installments) || 1, downPaymentCents: Number(F.downPaymentCents) || 0, firstDue: F.firstDue, downDue: F.downPaymentCents ? F.firstDue : undefined });
+        F.draftQuoteId = q.id; // se o envio falhar, repetir reaproveita este rascunho (não cria outro orçamento)
         const sent = await api().px('quotes.send', { workspaceId: wsId(), quoteId: q.id });
-        F.current = sent; ST.quotes = null; goStep(2); toast('Orçamento enviado (ainda não é dívida).');
-      } catch (e) { toast(e.message, 'err'); }
+        F.busy = false; F.current = sent; ST.quotes = null; goStep(2); toast('Orçamento enviado (ainda não é dívida).');
+      } catch (e) { F.busy = false; err(e, { write: true, what: 'orçamento' }); }
     };
     const virar = async () => {
+      if (F.busy) return; // um acordo por vez (o servidor também recusa orçamento que já virou acordo)
       try {
+        F.busy = true;
         const r = await api().px('quotes.toAgreement', { workspaceId: wsId(), quoteId: F.current.id });
-        F.current = r.quote; F.agreement = r.agreement; ST.quotes = null; goStep(4); toast('Virou acordo. A outra parte ainda precisa aceitar.');
-      } catch (e) { toast(e.message, 'err'); }
+        F.busy = false; F.current = r.quote; F.agreement = r.agreement; ST.quotes = null; goStep(4); toast('Virou acordo. A outra parte ainda precisa aceitar.');
+      } catch (e) { F.busy = false; err(e, { write: true, what: 'acordo' }); }
     };
     const steps = ['Orçamento', 'Enviado', 'Gerar acordo', 'Acordo'];
     const stepper = h('ol', { class: 'px-stepper' }, steps.map((s, i) => h('li', { class: [i + 1 < F.passo && 'done', i + 1 === F.passo && 'cur'] }, h('i', null, i + 1 < F.passo ? icon('check', 12) : String(i + 1)), h('span', { text: s }))));
@@ -291,7 +418,7 @@
     areas: () => ({ title: 'Áreas de atuação', sub: 'PX PRO · personalize sua tela', content: areasPage() }),
     inicio: () => ({ title: A().curto, sub: 'PX PRO · ' + (emp() && emp().name || 'Gestão de negócios'), content: inicioEmpresas() }),
     clientes: () => ({ title: A().termos.clientes, sub: 'Contatos da sua Minha Rede neste espaço', content: clientes() }),
-    cliente: (id) => ({ title: id === 'novo' ? 'Novo contato' : 'Ficha', sub: A().termos.cliente + ' · ' + A().curto, content: cliente(id) }),
+    cliente: (id) => ({ title: id === 'novo' ? (ST.saved ? 'Cadastro feito' : 'Cadastro') : 'Ficha', sub: A().termos.cliente + ' · ' + A().curto, content: cliente(id) }),
     agenda: () => ({ title: A().termos.agenda, sub: 'Compromissos deste espaço · fuso de Brasília', content: agenda() }),
     orcamento: () => ({ title: 'Orçamento → acordo', sub: 'O orçamento preenche o acordo comum do PACTOX', content: orcamento() }),
   };
@@ -299,7 +426,7 @@
   root.PactoEmpresas = {
     init(host) { ST.host = host; if (host.me && host.me()) boot().then(() => host.render && host.render(), () => {}); },
     refresh() { return boot().then(refreshLists); },
-    reset() { ST.enabled = false; ST.list = []; ST.contacts = ST.appts = ST.quotes = null; ST.wags = []; ST.fields = {}; ST.form = null; ST.areaForm = null; ST.passo = 1; ST.ctx = 'pessoal'; try { sessionStorage.setItem('pacto8:ctx', 'pessoal'); } catch {} },
+    reset() { ST.enabled = false; ST.list = []; ST.contacts = ST.appts = ST.quotes = null; ST.wags = []; ST.fields = {}; ST.form = null; ST.apptForm = null; ST.areaForm = null; ST.passo = 1; ST.drafts = {}; ST.saved = null; ST.clientQ = ''; ST.ctx = 'pessoal'; try { sessionStorage.setItem('pacto8:ctx', 'pessoal'); sessionStorage.removeItem('pactox:draft:cliente'); } catch {} },
     get enabled() { return ST.enabled; },
     get active() { return active(); },
     get ctx() { return ST.ctx; },
@@ -311,6 +438,7 @@
       return active() && ['inicio', 'clientes', 'cliente', 'agenda', 'orcamento'].includes(page);
     },
     page(page, id) {
+      if (!(page === 'cliente' && id === 'novo')) ST.saved = null;
       const fn = PAGES[page] || PAGES.inicio;
       return fn(id);
     },

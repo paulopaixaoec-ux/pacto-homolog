@@ -53,19 +53,36 @@
   const statusRank = { review: 0, correction: 1, overdue: 2, partial: 3, pending: 4, paid: 5, replaced: 6, consolidated: 7 };
 
   /* ---------- API wrapper ---------- */
+  const RES = window.PactoRes; // t104u: erros amigáveis, log protegido, chamadas únicas, Voltar
+  const BACKNAV = RES.createNav();
   async function call(fn, okMsg) {
-    try { const r = await fn(); if (okMsg) toast(okMsg); await refresh(); return r ?? true; }
-    catch (e) { handleErr(e); return null; }
+    try { const r = await fn(); if (okMsg) toast(okMsg); await refresh({ fresh: true }); return r ?? true; }
+    catch (e) { handleErr(e, { write: true }); return null; }
   }
-  function handleErr(e) {
+  /** Mostra SÓ mensagem clara (nunca "TypeError: Load failed"); o detalhe técnico vai para o log protegido. opts: { what, write, retry } */
+  function handleErr(e, opts = {}) {
     if (!e) return;
     if (e.code === 'LOCKED') { showLock(); return; }
-    if (e.code === 'EXPIRED' || e.code === 'UNAUTHENTICATED') { signOutLocal(); toast(e.message, 'err'); return; }
+    const f = RES.friendly(e, { what: opts.what, write: !!opts.write });
+    try { RES.log.add('ui', e, { op: opts.what || (opts.write ? 'gravar' : 'ler') }); } catch {}
+    if (e.code === 'EXPIRED' || e.code === 'UNAUTHENTICATED') { signOutLocal(); toast(f.message, 'err'); return; }
     if (e.code === 'MFA_ENROLL_REQUIRED') { toast(e.message, 'err'); mfaSetup().then((ok) => { S.mfaOn = undefined; mfaProbe(); if (ok) refresh(); }); return; }
-    console.warn(e);
-    toast(e.message || 'Algo deu errado.', 'err');
+    toast(f.message, 'err', { key: f.key, action: f.retryable && opts.retry ? { label: 'Tentar novamente', onClick: opts.retry } : null });
   }
-  async function refresh() {
+  /* Leitura única e sem duplicar: pedidos que chegam durante uma leitura viram UMA leitura seguinte (resume, realtime, polling e foco juntos). */
+  let rfP = null, rfQueued = null, bgRetryT = null, bgFails = 0, bgToasted = false, deferRender = false;
+  function refresh(opts = {}) {
+    if (!rfP) { rfP = doRefresh(opts).finally(() => { rfP = null; }); return rfP; }
+    if (!rfQueued) rfQueued = rfP.then(() => { rfQueued = null; return refresh(opts); });
+    return rfQueued;
+  }
+  const typingNow = () => { const a = document.activeElement; return !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.closest && a.closest('#conteudo')); };
+  function scheduleBgRetry() {
+    if (bgRetryT || !S.token) return;
+    const d = [8000, 20000, 45000, 90000][Math.min(bgFails, 3)]; bgFails++;
+    bgRetryT = setTimeout(() => { bgRetryT = null; if (S.token && !S.locked && document.visibilityState === 'visible') refresh({ background: true }); else if (S.token && !S.locked) { /* em segundo plano: o retorno do app tenta de novo */ } }, d);
+  }
+  async function doRefresh({ background = false } = {}) {
     if (!S.token) return render();
     try {
       const [me, ags, cons, ntf, feed, people, dash] = await Promise.all([api.me(S.token), api.listAgreements(S.token), api.listConsolidations(S.token), api.listNotifications(S.token), api.feed(S.token, 80), api.contacts(S.token), api.dashboards(S.token)]);
@@ -75,10 +92,46 @@
       if (!S.homeRole) S.homeRole = ags.some((a) => a.sellerId === me.id) && !ags.some((a) => a.buyerId === me.id) ? 'seller' : 'buyer';
       applyPrefs();
       if (window.PactoEmpresas && window.PactoEmpresas.refresh) await window.PactoEmpresas.refresh();
-    } catch (e) { if (e.code === 'LOCKED') { S.loading = false; showLock(); return; } handleErr(e); }
+      eitherAvail();
+      bgFails = 0; bgToasted = false; clearTimeout(bgRetryT); bgRetryT = null;
+    } catch (e) {
+      if (e.code === 'LOCKED') { S.loading = false; showLock(); return; }
+      const retry = () => refresh({ fresh: true });
+      if (background && S.me && RES.isTransient(e)) {
+        // leitura em segundo plano falhou (rede acordando, iOS): mantém o que já está na tela, tenta de novo sozinho (8 s, 20 s, 45 s…) e avisa UMA vez por queda
+        scheduleBgRetry();
+        if (!bgToasted && bgFails >= 2) { bgToasted = true; handleErr(e, { what: e.what, retry }); } else RES.log.add('bg', e, { op: e.what });
+        return;
+      }
+      handleErr(e, { what: e.what, retry });
+    }
+    // digitando num formulário: não troca a tela debaixo do dedo; atualiza assim que sair do campo
+    if (background && typingNow()) { deferRender = true; mfaProbe(); return; }
     render();
     mfaProbe();
     tourTick();
+  }
+  document.addEventListener('focusout', () => { if (deferRender) setTimeout(() => { if (deferRender && !typingNow()) { deferRender = false; render(); } }, 250); });
+  /* conexão: aviso discreto fora do #root (a tela não apaga o que a pessoa digitou) + retomada automática */
+  function netBar(on) {
+    let el = document.getElementById('netbar');
+    if (!on) { if (el) el.remove(); return; }
+    if (el) return;
+    el = h('div', { id: 'netbar', class: 'netbar glass', role: 'status' }, icon('alert', 16), h('span', { text: 'Sem conexão com a internet. O que você preencheu continua aqui.' }));
+    document.body.appendChild(el);
+  }
+  addEventListener('offline', () => { netBar(true); RES.log.add('net', { code: 'OFFLINE', message: 'offline' }, { op: 'net' }); });
+  addEventListener('online', () => { netBar(false); bgFails = 0; if (S.token && !S.locked) setTimeout(() => refresh({ background: true }), 400); });
+  if (navigator.onLine === false) netBar(true);
+  addEventListener('unhandledrejection', (ev) => { try { RES.log.add('unhandled', ev.reason, { op: 'promise' }); if (RES.isTransient(ev.reason)) ev.preventDefault(); } catch {} });
+  addEventListener('error', (ev) => { try { RES.log.add('error', { code: 'JS', message: ev.message }, { op: 'script' }); } catch {} });
+  RES.installDoubleTapGuard(document);
+  function goBack() {
+    const cur = location.hash || '#/inicio', r = route();
+    const fb = RES.PAGE_PARENT[r.page] || '#/inicio';
+    const tgt = BACKNAV.target(cur, fb);
+    BACKNAV.pop(cur);
+    if (tgt === cur) go(fb); else go(tgt);
   }
   function signOutLocal() { if (STUDIO && STUDIO.reset) STUDIO.reset(); if (window.PactoEmpresas && window.PactoEmpresas.reset) window.PactoEmpresas.reset(); lockDraft = null; S.token = null; S.me = null; S.mfaOn = undefined; S.forgotUntil = 0; sessionStorage.removeItem('pacto8:token'); hideLock(); closeSheet(true); render(); }
   function applyPrefs() {
@@ -164,7 +217,7 @@
       EMP && EMP.active ? h('button', { class: 'nav-item', 'aria-current': active === 'calendario' && route().page === 'agenda' ? 'page' : null, title: 'Agenda do negócio', dataset: { p: 'agenda' }, on: { click: () => go('#/agenda') } }, icon('calendar', 20), h('span', { class: 'lbl', text: 'Agenda PX PRO' })) : null,
       EMP && EMP.active ? h('button', { class: 'nav-item', 'aria-current': route().page === 'orcamento' ? 'page' : null, title: 'Orçamentos', dataset: { p: 'orcamento' }, on: { click: () => go('#/orcamento') } }, icon('list', 20), h('span', { class: 'lbl', text: 'Orçamentos' })) : null,
       STUDIO && STUDIO.founder ? h('button', { class: 'nav-item studio-nav', 'aria-current': active === 'studio' ? 'page' : null, title: 'PX CORE | Central do fundador', dataset: { p: 'studio' }, on: { click: () => go('#/studio/visao') } }, icon('spark', 20), h('span', { class: 'lbl', text: 'PX CORE' }), h('span', { class: 'studio-badge', 'aria-label': 'só fundador', text: 'F' })) : null,
-      h('button', { class: 'btn lime', style: { margin: '14px 4px 0' }, on: { click: () => newAgreement() } }, icon('plus', 18), h('span', { class: 'lbl', text: t('newAgreement') })),
+      h('button', { class: 'btn lime', style: { margin: '14px 4px 0' }, on: { click: openNew } }, icon('plus', 18), h('span', { class: 'lbl', text: newLabel() })),
       REMOTE ? h('div', { class: 'side-foot glass' }, h('b', null, ENV_LABEL), 'Contas e banco reais de teste. Use só dados fictícios. E-mail e WhatsApp: estrutura preparada, ainda não ativa.', h('div', { class: 'app-build', style: { textAlign: 'left', marginTop: '6px' }, text: 'Versão ' + ((window.PACTO_BUILD && window.PACTO_BUILD.version) || 'dev') }))
         : h('div', { class: 'side-foot glass' }, h('b', null, 'Ambiente de demonstração · 8.1'), 'Dados fictícios guardados só neste navegador. E-mail, push e WhatsApp ainda não estão ativos.'));
     const bell = h('button', { class: 'icon-btn', 'aria-label': `${t('notifications')}${nu ? ` (${nu} não lidas)` : ''}`, on: { click: () => go('#/notificacoes') } }, icon('bell', 20), nu ? h('span', { class: 'badge', text: nu > 99 ? '99+' : String(nu) }) : null);
@@ -173,10 +226,15 @@
     const tabbar = h('nav', { class: 'tabbar glass', 'aria-label': 'Navegação' }, h('span', { class: 'tab-pill', 'aria-hidden': 'true' }),
       NAV.map(([p, ic, k]) => h('button', { class: 'tab', 'aria-current': tabOf(r.page) === p ? 'page' : null, dataset: { p }, on: { click: () => go('#/' + (p === 'calendario' && EMP && EMP.active ? 'agenda' : p)) } }, icon(ic, 22), h('span', { text: t(k) }), p === 'negociacoes' && acts ? h('i', { class: 'dot', 'aria-label': `${acts} pendências` }) : null)));
     const app = h('div', { class: ['app', S.collapsed && 'collapsed'] }, side,
-      h('div', { class: 'main' }, h('a', { class: 'skip', href: '#conteudo', on: { click: (e) => { e.preventDefault(); document.getElementById('conteudo').focus(); } } }, 'Pular para o conteúdo'), top, h('main', { id: 'conteudo', class: 'content', tabindex: '-1' }, content)),
+      h('div', { class: 'main' }, h('a', { class: 'skip', href: '#conteudo', on: { click: (e) => { e.preventDefault(); document.getElementById('conteudo').focus(); } } }, 'Pular para o conteúdo'), top, h('main', { id: 'conteudo', class: 'content', tabindex: '-1' }, backRow(r.page), content)),
       tabbar, fab ? h('button', { class: 'fab', on: { click: fab.onClick } }, icon('plus', 20), fab.label) : null);
     requestAnimationFrame(() => placeTabPill(tabbar));
     return app;
+  }
+  /** Voltar em toda tela interna (fora das 5 abas): leva à tela de ORIGEM; sem origem, à tela "pai". Rascunhos (acordo, cadastro) ficam guardados. */
+  function backRow(page) {
+    if (RES.ROOT_PAGES.includes(page) || page === 'acordo' || (page === 'agenda' && EMP && EMP.active)) return null;
+    return h('div', { class: 'back-row' }, h('button', { class: 'link-btn back-btn', type: 'button', 'data-repeat': '1', on: { click: goBack } }, icon('left', 16), t('back')));
   }
   function placeTabPill(bar) {
     const a = bar.querySelector('.tab[aria-current=page]'), pillEl = bar.querySelector('.tab-pill');
@@ -876,14 +934,14 @@
       h('div', { class: 'when' }, (nx.s.due < td ? 'Venceu em ' : 'Vence em ') + date(nx.s.due) + ` · ${r === 'buyer' ? 'para' : 'de'} ${other(nx.a).name}`),
       h('div', { class: 'hero-meta' }, h('span', { class: 'hero-chip' }, icon('calendar', 14), `${C.daysBetween(td, nx.s.due) >= 0 ? 'em ' + C.daysBetween(td, nx.s.due) + ' dia(s)' : Math.abs(C.daysBetween(td, nx.s.due)) + ' dia(s) de atraso'}`), h('span', { class: 'hero-chip' }, icon('doc', 14), instPill(nx.s)[0])),
       r === 'buyer' ? h('button', { class: 'btn lime', on: { click: () => openPay(nx.a.id, nx.s.id) } }, icon('upload', 18), 'Informar pagamento') : h('button', { class: 'btn lime', on: { click: () => go('#/acordo/' + nx.a.id) } }, 'Acompanhar acordo', icon('right', 18)))
-      : h('section', { class: 'hero' }, h('span', { class: 'hero-mark', 'aria-hidden': 'true' }, U.brandMark(96)), h('div', { class: 'eyebrow' }, r === 'buyer' ? 'Pagamentos' : 'Recebimentos'), h('div', { class: 'big', style: { fontSize: '28px' } }, r === 'buyer' ? 'Nada a pagar por aqui.' : 'Nenhum recebimento ativo.'), h('div', { class: 'when' }, r === 'seller' ? 'Crie um acordo e envie para o aceite do comprador.' : 'Quando alguém propuser um acordo, ele aparece aqui.'), r === 'seller' ? h('button', { class: 'btn lime', on: { click: () => newAgreement() } }, icon('plus', 18), t('newAgreement')) : null);
+      : h('section', { class: 'hero' }, h('span', { class: 'hero-mark', 'aria-hidden': 'true' }, U.brandMark(96)), h('div', { class: 'eyebrow' }, r === 'buyer' ? 'Pagamentos' : 'Recebimentos'), h('div', { class: 'big', style: { fontSize: '28px' } }, r === 'buyer' ? 'Nada a pagar por aqui.' : 'Nenhum recebimento ativo.'), h('div', { class: 'when' }, r === 'seller' ? 'Crie um acordo e envie para o aceite do comprador.' : 'Quando alguém propuser um acordo, ele aparece aqui.'), r !== 'recurring' ? h('button', { class: 'btn lime', on: { click: () => newAgreement({ role: r === 'buyer' ? 'buyer' : 'seller' }) } }, icon('plus', 18), t(r === 'buyer' ? 'newPurchase' : 'newSale')) : null);
     const stats = indicators(r);
     const feedAll = S.feed.map(post).filter(Boolean); const feedN = S.feedN || 6; const feedEls = feedAll.slice(0, feedN);
     const seller = S.ags.filter((a) => a.sellerId === meId()).length, buyer = S.ags.filter((a) => a.buyerId === meId()).length;
     const hello = welcomePanel(seg([['buyer', `${t('buying')} · ${buyer}`], ['seller', `${t('selling')} · ${seller}`], ...(S.dash && S.dash.hasRecurring ? [['recurring', t('recurring')]] : [])], r, (v) => { S.homeRole = v; sessionStorage.setItem('pacto8:homeRole', v); render(); }, 'Ver como'));
     const left = h('div', null, verifyBanner(), mfaBanner(), hello, h('div', { class: 'section-h', style: { marginTop: '4px' } }, h('h2', null, t('pending')), h('span', { class: 'small muted', text: acts.length ? `${acts.length} ação(ões)` : '' })), stories, hero, stats,
       h('div', { class: 'section-h' }, h('h2', null, r === 'buyer' ? 'Meus acordos' : r === 'recurring' ? 'Contratos recorrentes' : 'Acordos que vendi'), h('button', { class: 'link-btn', on: { click: () => { S.filters.ag = r; go('#/acordos'); } } }, t('seeAll'), icon('right', 16))),
-      mine.length ? h('div', { class: 'hscroll' }, mine.slice(0, 8).map((a) => agCard(a))) : empty('doc', 'Nenhum acordo aqui', r === 'seller' ? 'Cadastre uma venda, serviço ou empréstimo e envie para aceite.' : 'Você ainda não comprou nada pelo PACTOX.', r === 'seller' ? h('button', { class: 'btn', on: { click: () => newAgreement() } }, icon('plus', 18), t('newAgreement')) : null));
+      mine.length ? h('div', { class: 'hscroll' }, mine.slice(0, 8).map((a) => agCard(a))) : empty('doc', 'Nenhum acordo aqui', r === 'buyer' ? 'Você ainda não comprou nada pelo PACTOX. Registre uma compra e quem vende confirma.' : 'Cadastre uma venda, serviço ou empréstimo e envie para aceite.', r !== 'recurring' ? h('button', { class: 'btn', on: { click: () => newAgreement({ role: r === 'buyer' ? 'buyer' : 'seller' }) } }, icon('plus', 18), t(r === 'buyer' ? 'newPurchase' : 'newSale')) : h('button', { class: 'btn', on: { click: () => newAgreement({ role: 'seller' }) } }, icon('plus', 18), t('newSale'))));
     const right = h('div', { class: 'aside' }, h('div', { class: 'section-h', style: { marginTop: '4px' } }, h('h2', null, t('activity')), h('span', { class: 'pill info' }, icon('hash', 12), 'auditável')),
       feedEls.length ? h('div', { class: 'feed' }, feedEls, feedAll.length > feedN ? h('button', { class: 'btn ghost block', on: { click: () => { S.feedN = feedN + 10; render(); } } }, 'Ver mais atividade') : null) : empty('msg', 'Sem atividade ainda', 'Propostas, aceites e comprovantes aparecem aqui, como num feed.'),
       h('p', { class: 'small muted', style: { margin: '14px 4px' } }, 'Avisos aparecem no app. E-mail e push: não ativos nesta versão.'));
@@ -907,7 +965,7 @@
     };
     const chips = h('div', { class: 'chips', role: 'toolbar', 'aria-label': 'Filtros' }, defs.map(([k, l, fn]) => h('button', { class: 'chip', 'aria-pressed': String(f.ag === k), on: { click: (e) => { f.ag = k; chips.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', 'false')); e.currentTarget.setAttribute('aria-pressed', 'true'); paint(); } } }, l, h('span', { class: 'count', text: String(S.ags.filter(fn).length) }))));
     paint();
-    return h('div', null, searchBox(f.agq, (v) => { f.agq = v; paint(); }), chips, h('div', { style: { height: '8px' } }), S.ags.length ? listEl : empty('doc', 'Nenhum acordo ainda', 'Toda venda, serviço ou empréstimo vira um acordo com parcelas claras.', h('button', { class: 'btn', on: { click: () => newAgreement() } }, icon('plus', 18), t('newAgreement'))));
+    return h('div', null, searchBox(f.agq, (v) => { f.agq = v; paint(); }), chips, h('div', { style: { height: '8px' } }), S.ags.length ? listEl : empty('doc', 'Nenhum acordo ainda', 'Toda venda, compra, serviço ou empréstimo vira um acordo com parcelas claras.', h('button', { class: 'btn', on: { click: openNew } }, icon('plus', 18), newLabel())));
   }
 
   /* ---------- Detalhe ---------- */
@@ -951,7 +1009,7 @@
       isRec(a) && a.terms ? recurringAside(a) : plan ? [kv('Modalidade', { none: 'Sem juros', simple: 'Juros simples', price: 'Tabela Price' }[plan.method]), kv('Taxa', U.pct(a.terms.ratePct) + ' a.m.'), kv('Parcelas', `${a.terms.count}× ${money(plan.installmentCents, cur(a))}`), plan.downCents ? kv('Entrada', money(plan.downCents, cur(a))) : null, plan.extrasCents ? kv('Extras', money(plan.extrasCents, cur(a))) : null, kv('Juros totais', money(plan.interestCents, cur(a))), kv('Total contratado', money(plan.grandTotalCents, cur(a))), kv('Previsão de quitação', date(plan.settlementDate)), tt.discount ? kv('Economia com descontos', money(tt.discount, cur(a))) : null]
         : h('p', { class: 'muted small', text: 'Ainda sem condições vigentes — aguardando o primeiro aceite.' })),
       h('div', { class: 'card glass' }, h('div', { class: 'row' }, h('span', { class: 'ev-ico ok' }, icon('shield', 14)), h('b', null, 'Regra do PACTOX')), h('p', { class: 'small muted', style: { margin: '6px 0 0' }, text: 'Nenhuma condição muda sem que as duas partes aceitem exatamente a mesma versão. Parcelas pagas nunca são alteradas.' })));
-    return h('div', null, h('button', { class: 'link-btn', style: { marginBottom: '8px' }, on: { click: () => history.length > 1 ? history.back() : go('#/acordos') } }, icon('left', 16), t('back')), h('div', { class: 'detail-grid' }, h('div', null, head, tabBar, body), aside));
+    return h('div', null, h('button', { class: 'link-btn', style: { marginBottom: '8px' }, on: { click: goBack } }, icon('left', 16), t('back')), h('div', { class: 'detail-grid' }, h('div', null, head, tabBar, body), aside));
   }
   const kv = (k, v) => h('div', { class: 'kv' }, h('span', { text: k }), h('b', { text: v }));
   function instRow(a, s, { showReports = true } = {}) {
@@ -1145,19 +1203,41 @@
     return h('div', { class: 'mini-sched' }, rows.map((s) => (s ? h('div', null, h('span', { text: `${s.kind === 'down' ? 'Entrada' : s.kind === 'extra' ? 'Extra' : 'Parcela ' + s.seq} · ${date(s.due)}` }), h('b', { text: money(s.amountCents, currency) })) : h('div', { class: 'muted', style: { justifyContent: 'center' } }, `… mais ${p.schedule.length - 10} parcelas …`))));
   }
 
+  /* ---------- Papel financeiro (t103u) ----------
+     Contexto = o que a pessoa escolheu em Comprando/Vendendo (na tela Acordos, o filtro escolhido). 'buyer' = devedor (vai pagar) · 'seller' = credor (vai receber).
+     O servidor decide de verdade: aqui é só o ponto de partida do formulário, revisável na 1ª etapa. */
+  function ctxRole() {
+    const rt = route();
+    if (rt && rt.page === 'acordos' && (S.filters.ag === 'buyer' || S.filters.ag === 'seller')) return S.filters.ag;
+    return S.homeRole === 'buyer' ? 'buyer' : 'seller';
+  }
+  const newLabel = () => t(ctxRole() === 'buyer' ? 'newPurchase' : 'newSale');
+  const openNew = () => newAgreement({ role: ctxRole() });
+  /** Criar como devedor depende da flag do servidor (hoje desligada na homologação). Sem sessão remota (demo local) está sempre disponível. */
+  async function eitherAvail() {
+    if (!REMOTE || typeof api.either !== 'function') { S.eitherOn = true; return true; }
+    if (S.eitherOn !== undefined) return S.eitherOn;
+    try { const r = await api.either('either.status'); S.eitherOn = !!(r && r.enabled); } catch (e) { S.eitherOn = false; }
+    if (S.wiz && route().page === 'novo') render();
+    return S.eitherOn;
+  }
+
   /* ---------- Novo acordo (3 passos) ---------- */
   const SUGGEST = [['Apartamento', 'building'], ['Veículo', 'car'], ['Celular', 'phone'], ['Camisa', 'shirt'], ['Empréstimo', 'coins'], ['Serviço', 'briefcase'], ['Eletrônico', 'laptop'], ['Outro', 'box']];
   function newAgreement(prefill) {
+    if (prefill && typeof prefill.preventDefault === 'function') prefill = null; /* chamado direto por um clique */
     if (S.me && !S.me.emailVerified) { toast('Confirme seu e-mail antes de criar acordos.', 'err'); go('#/inicio'); return; }
     const p = prefill || {};
     const origin = p.fromAgreementId ? findAg(p.fromAgreementId) : null;
-    S.wiz = { step: 1, billingTouched: !!p.billing,
+    const role = origin ? 'seller' : (p.role === 'buyer' || p.role === 'seller' ? p.role : ctxRole());
+    S.wiz = { step: 1, role, billingTouched: !!p.billing,
       meta: { title: p.title || '', category: p.category || '', group: p.group || '', billing: p.billing || 'installment', fields: {}, description: '', currency: (origin && origin.currency) || 'BRL', fromAgreementId: p.fromAgreementId || null },
       buyerEmail: '', buyer: origin && origin.buyerId ? person(origin.buyerId) : null, origin,
       terms: { totalCents: 0, downCents: 0, downDue: today(), extras: [], count: 10, method: 'none', ratePct: 0, periodicity: 'monthly', firstDue: plusDaysISO(30), bankRef: null },
       single: { totalCents: 0, count: 1, method: 'none', ratePct: 0, periodicity: 'monthly', firstDue: plusDaysISO(7), downCents: 0, extras: [], bankRef: null },
       rterms: { mode: 'recurring', amountCents: origin && origin.terms && origin.terms.totalCents ? origin.terms.totalCents : 0, periodicity: 'monthly', intervalDays: 30, startDate: plusDaysISO(7), endDate: null },
       reason: '', confirm: false };
+    eitherAvail();
     go('#/novo');
   }
   const BILL_HINT = { installment: 'Produto, bem ou empréstimo dividido em parcelas (com ou sem juros, entrada e extras).', recurring: 'Mensalidade, semanal ou intervalo próprio. O PACTOX gera uma cobrança por período — nunca a dívida futura inteira.', single: 'Um atendimento ou serviço com uma única cobrança. Pode virar pacote ou recorrente depois, por um novo acordo.' };
@@ -1225,19 +1305,23 @@
       const title = h('input', { id: 'wz-title', maxlength: '80', value: m.title, placeholder: m.billing === 'recurring' ? 'ex.: Treino 3x por semana, Mensalidade de inglês' : m.billing === 'single' ? 'ex.: Manicure + pedicure, Visita técnica' : 'ex.: iPhone 15 Pro, Apartamento 42', on: { input: (e) => (m.title = e.target.value) } });
       const desc = h('textarea', { id: 'wz-desc', maxlength: '600', placeholder: 'Detalhes que ajudam as duas partes (estado, garantia, combinados).', on: { input: (e) => (m.description = e.target.value) } }); desc.value = m.description;
       const buyerInfo = h('div', { class: 'small', style: { minHeight: '20px', marginTop: '-6px', marginBottom: '12px' } });
-      const showBuyer = () => buyerInfo.replaceChildren(w.buyer ? h('span', { class: 'row' }, avatar(w.buyer, 22), h('b', { text: w.buyer.name }), pill('tem conta PACTOX', 'ok')) : C.isEmail(w.buyerEmail) ? h('span', { class: 'muted' }, 'Ainda não tem conta: o convite fica guardado e é vinculado quando a pessoa se cadastrar com este e-mail (envio de e-mail simulado).') : '');
+      const isBuy = w.role === 'buyer';
+      const showBuyer = () => buyerInfo.replaceChildren(w.buyer ? h('span', { class: 'row' }, avatar(w.buyer, 22), h('b', { text: w.buyer.name }), pill('tem conta PACTOX', 'ok')) : C.isEmail(w.buyerEmail) ? h('span', { class: 'muted', id: 'wz-nobuyer', style: isBuy ? { color: 'var(--warn)', fontWeight: 600 } : null }, isBuy ? 'Quem vende ainda não tem conta verificada no PACTOX. Para registrar uma compra, a outra parte precisa ter conta (o convite a quem ainda não tem conta não está liberado).' : 'Ainda não tem conta: o convite fica guardado e é vinculado quando a pessoa se cadastrar com este e-mail (envio de e-mail simulado).') : '');
       let tmr;
-      const email = h('input', { id: 'wz-email', type: 'email', inputmode: 'email', value: w.buyerEmail, placeholder: 'cliente@exemplo.com', on: { input: (e) => { w.buyerEmail = e.target.value.trim(); clearTimeout(tmr); tmr = setTimeout(async () => { w.buyer = C.isEmail(w.buyerEmail) ? await api.findUserByEmail(S.token, w.buyerEmail).catch(() => null) : null; showBuyer(); }, 300); } } });
+      const email = h('input', { id: 'wz-email', type: 'email', inputmode: 'email', value: w.buyerEmail, placeholder: isBuy ? 'vendedor@exemplo.com' : 'cliente@exemplo.com', on: { input: (e) => { w.buyerEmail = e.target.value.trim(); clearTimeout(tmr); tmr = setTimeout(async () => { w.buyer = C.isEmail(w.buyerEmail) ? await api.findUserByEmail(S.token, w.buyerEmail).catch(() => null) : null; showBuyer(); }, 300); } } });
       showBuyer();
       body = h('div', null,
+        w.origin ? null : h('div', { class: 'field', id: 'wz-role' }, h('label', null, 'Seu papel neste acordo'), seg([['buyer', 'Comprando · vou pagar'], ['seller', 'Vendendo · vou receber']], w.role, (v) => { w.role = v; wizardRerender(); }, 'Seu papel neste acordo'),
+          h('small', { class: 'hint', text: isBuy ? 'Você é o comprador/devedor: quem vende confirma o registro antes de qualquer cobrança existir.' : 'Você é o vendedor/credor: quem compra confirma o acordo antes de qualquer cobrança existir.' }),
+          isBuy && S.eitherOn === false ? h('div', { class: 'note warn', id: 'wz-either-off', style: { marginTop: '8px' } }, icon('alert', 18), 'Registrar uma compra como devedor ainda não está liberado nesta versão. Escolha “Vendendo” para registrar como credor.') : null),
         w.origin ? h('div', { class: 'note', style: { marginBottom: '12px' } }, icon('repeat', 18), h('span', null, 'Convertendo “', h('b', { text: w.origin.title }), '” em um novo acordo. O original continua preservado e ligado a este.')) : null,
         h('div', { class: 'field' }, h('label', null, 'Tipo de cobrança'), seg([['installment', 'Venda parcelada'], ['recurring', 'Serviço recorrente'], ['single', 'Serviço avulso']], m.billing, (v) => { m.billing = v; w.billingTouched = true; wizardRerender(); }, 'Tipo de cobrança'), h('small', { class: 'hint', text: BILL_HINT[m.billing] })),
-        field(m.billing === 'installment' ? 'O que foi vendido?' : 'Qual é o serviço?', title),
+        field(isBuy ? (m.billing === 'installment' ? 'O que você está comprando?' : 'Qual é o serviço contratado?') : (m.billing === 'installment' ? 'O que foi vendido?' : 'Qual é o serviço?'), title),
         h('div', { class: 'small muted', style: { margin: '-6px 0 8px' } }, 'Categoria · escolha o grupo'), categoryPicker(w, wizardRerender), h('div', { style: { height: '12px' } }),
         field('Descrição', desc),
-        w.origin ? h('div', { class: 'field' }, h('label', null, 'Cliente'), h('div', { class: 'row' }, avatar(w.buyer, 28), h('b', { text: w.buyer.name }), pill('do acordo de origem', 'ok'))) : [field('E-mail do cliente/comprador', email), buyerInfo],
+        w.origin ? h('div', { class: 'field' }, h('label', null, 'Cliente'), h('div', { class: 'row' }, avatar(w.buyer, 28), h('b', { text: w.buyer.name }), pill('do acordo de origem', 'ok'))) : [field(isBuy ? 'E-mail de quem vende (credor)' : 'E-mail do cliente/comprador', email), buyerInfo],
         h('div', { class: 'field' }, h('label', null, 'Moeda'), seg([['BRL', 'Real (R$)'], ['USD', 'Dólar'], ['EUR', 'Euro']], m.currency, (v) => { m.currency = v; }, 'Moeda')),
-        h('div', { class: 'note', style: { marginTop: '4px' } }, icon('shield', 18), 'Você será a parte vendedora/prestadora. A outra parte precisa aceitar antes de qualquer cobrança existir.'));
+        h('div', { class: 'note', style: { marginTop: '4px' } }, icon('shield', 18), isBuy ? 'Você será a parte compradora/devedora. A outra parte (quem vende) precisa confirmar antes de qualquer cobrança existir.' : 'Você será a parte vendedora/prestadora. A outra parte precisa aceitar antes de qualquer cobrança existir.'));
     } else if (w.step === 2) {
       if (m.billing === 'recurring') { const ed = recurringEditor(w.rterms, { currency: m.currency, onChange: (tm) => { w.rterms = tm; rp.update(tm); } }); body = ed.el; }
       else if (m.billing === 'single') { const ed = termsEditor(w.single, { mode: 'single', currency: m.currency, onChange: (tm) => { w.single = tm; calc.update(tm); } }); body = ed.el; }
@@ -1250,12 +1334,12 @@
       let summary;
       if (m.billing === 'recurring') {
         const tm = w.rterms;
-        summary = [kv('Tipo', BILL.recurring), kv('Valor por período', money(tm.amountCents, m.currency)), kv('Periodicidade', perLabel(tm)), kv('Primeira cobrança', date(tm.startDate)), kv('Término', tm.endDate ? date(tm.endDate) : 'Sem término'), kv('Previsão mensal', money(C.monthlyEquivalent(tm), m.currency))];
+        summary = [kv('Seu papel', w.role === 'buyer' ? 'Comprador · você paga' : 'Vendedor · você recebe'), kv('Tipo', BILL.recurring), kv('Valor por período', money(tm.amountCents, m.currency)), kv('Periodicidade', perLabel(tm)), kv('Primeira cobrança', date(tm.startDate)), kv('Término', tm.endDate ? date(tm.endDate) : 'Sem término'), kv('Previsão mensal', money(C.monthlyEquivalent(tm), m.currency))];
       } else {
         const p = C.calcPlan(T);
-        summary = [kv('Tipo', BILL[m.billing]), kv('Total', money(T.totalCents, m.currency)), T.downCents ? kv('Entrada', money(T.downCents, m.currency) + ' em ' + date(T.downDue)) : null, kv(m.billing === 'single' ? 'Cobrança única' : 'Parcelas', m.billing === 'single' ? date(T.firstDue) : `${T.count}× ${p.ok ? money(p.installmentCents, m.currency) : '—'}`), m.billing === 'single' ? null : kv('Juros', p.ok ? `${{ none: 'Sem juros', simple: 'Simples', price: 'Price' }[p.method]} · ${U.pct(T.ratePct)} a.m.` : '—')];
+        summary = [kv('Seu papel', w.role === 'buyer' ? 'Comprador · você paga' : 'Vendedor · você recebe'), kv('Tipo', BILL[m.billing]), kv('Total', money(T.totalCents, m.currency)), T.downCents ? kv('Entrada', money(T.downCents, m.currency) + ' em ' + date(T.downDue)) : null, kv(m.billing === 'single' ? 'Cobrança única' : 'Parcelas', m.billing === 'single' ? date(T.firstDue) : `${T.count}× ${p.ok ? money(p.installmentCents, m.currency) : '—'}`), m.billing === 'single' ? null : kv('Juros', p.ok ? `${{ none: 'Sem juros', simple: 'Simples', price: 'Price' }[p.method]} · ${U.pct(T.ratePct)} a.m.` : '—')];
       }
-      body = h('div', null, h('div', { class: 'card glass', style: { marginBottom: '12px' } }, h('div', { class: 'row' }, h('span', { class: 'ag-ico' }, icon(U.catIcon(m.category, m.group), 22)), h('div', null, h('b', { text: m.title }), h('div', { class: 'small muted', text: `${m.category || 'Outro'} · para ${who}` }))), summary, fl),
+      body = h('div', null, h('div', { class: 'card glass', style: { marginBottom: '12px' } }, h('div', { class: 'row' }, h('span', { class: 'ag-ico' }, icon(U.catIcon(m.category, m.group), 22)), h('div', null, h('b', { text: m.title }), h('div', { class: 'small muted', text: `${m.category || 'Outro'} · ${w.role === 'buyer' ? 'compra de' : 'para'} ${who}` }))), summary, fl),
         m.billing === 'recurring' ? h('div', { class: 'note' }, icon('repeat', 18), 'Nenhuma cobrança futura é lançada de uma vez: o PACTOX gera uma por período, enquanto o contrato estiver ativo.') : [h('div', { class: 'eyebrow', style: { margin: '6px 0' } }, 'Cronograma'), schedulePreview(T, m.currency)],
         h('div', { style: { height: '12px' } }), field('Mensagem', reason),
         h('label', { class: 'row', for: 'wz-ok', style: { alignItems: 'flex-start', fontSize: '14px', cursor: 'pointer' } }, chk, h('span', null, 'Confirmo que os dados são fictícios ou autorizados e que o acordo só vale após o aceite da outra parte.')));
@@ -1263,7 +1347,8 @@
     const nextBtn = h('button', { class: 'btn ' + (w.step === 3 ? 'lime' : ''), on: { click: async () => {
       err.textContent = '';
       const T = m.billing === 'recurring' ? w.rterms : m.billing === 'single' ? w.single : w.terms;
-      if (w.step === 1) { if (C.cleanText(m.title).length < 2) return (err.textContent = m.billing === 'installment' ? 'Informe o que foi vendido.' : 'Informe o serviço.'); if (!w.origin) { if (!C.isEmail(w.buyerEmail)) return (err.textContent = 'Informe um e-mail válido para o cliente.'); if (w.buyerEmail.toLowerCase() === S.me.email) return (err.textContent = 'O cliente precisa ser outra pessoa.'); } if (!m.category) m.category = 'Outro'; if (!m.group) m.group = C.groupOfCategory(m.category); }
+      if (w.step === 1) { if (C.cleanText(m.title).length < 2) return (err.textContent = w.role === 'buyer' ? (m.billing === 'installment' ? 'Informe o que você está comprando.' : 'Informe o serviço contratado.') : (m.billing === 'installment' ? 'Informe o que foi vendido.' : 'Informe o serviço.')); if (!w.origin) { if (!C.isEmail(w.buyerEmail)) return (err.textContent = w.role === 'buyer' ? 'Informe um e-mail válido de quem vende.' : 'Informe um e-mail válido para o cliente.'); if (w.buyerEmail.toLowerCase() === S.me.email) return (err.textContent = w.role === 'buyer' ? 'Quem vende precisa ser outra pessoa.' : 'O cliente precisa ser outra pessoa.');
+        if (w.role === 'buyer') { if ((await eitherAvail()) === false) return (err.textContent = 'Registrar uma compra como devedor ainda não está liberado nesta versão. Escolha “Vendendo” para registrar como credor.'); if (!w.buyer) w.buyer = await api.findUserByEmail(S.token, w.buyerEmail).catch(() => null); if (!w.buyer) return (err.textContent = 'Quem vende precisa ter conta verificada no PACTOX para você registrar uma compra.'); } } if (!m.category) m.category = 'Outro'; if (!m.group) m.group = C.groupOfCategory(m.category); }
       if (w.step === 2) {
         if (m.billing === 'recurring') { try { C.normalizeRecurring(w.rterms); } catch (e) { return (err.textContent = e.message); } }
         else { const p = C.calcPlan(T); if (!p.ok) return (err.textContent = p.errors[0]); }
@@ -1272,7 +1357,7 @@
         if (!w.confirm) return (err.textContent = 'Marque a confirmação para enviar.');
         nextBtn.disabled = true;
         const terms = m.billing === 'recurring' ? { ...w.rterms } : { ...T, extras: (T.extras || []).filter((x) => x.amountCents), downDue: T.downCents ? T.downDue : null, bankRef: T.bankRef && T.bankRef.pct && T.bankRef.source ? T.bankRef : null };
-        const a = await call(() => api.createAgreement(S.token, { meta: m, buyerEmail: w.origin ? '' : w.buyerEmail, terms, reason: w.reason || 'Proposta inicial' }), 'Proposta enviada para aceite.');
+        const a = await call(() => api.createAgreement(S.token, w.role === 'buyer' && !w.origin ? { meta: m, counterpartEmail: w.buyerEmail, terms, reason: w.reason || 'Registro iniciado por quem vai pagar', initiatorRole: 'buyer' } : { meta: m, buyerEmail: w.origin ? '' : w.buyerEmail, terms, reason: w.reason || 'Proposta inicial' }), w.role === 'buyer' && !w.origin ? 'Compra registrada. Quem vende precisa confirmar.' : 'Proposta enviada para aceite.');
         nextBtn.disabled = false;
         if (a) { S.wiz = null; go('#/acordo/' + a.id + '/negociacao'); }
         return;
@@ -1960,7 +2045,7 @@
   function clientsPage() {
     const f = S.filters;
     const all = C.clients(S.ags, meId(), today());
-    if (!all.length) return empty('users', 'Nenhum cliente ainda', 'Quando alguém aceitar um acordo em que você vende ou presta serviço, a pessoa aparece aqui, como numa agenda de contatos.', h('button', { class: 'btn', on: { click: () => newAgreement() } }, icon('plus', 18), t('newAgreement')));
+    if (!all.length) return empty('users', 'Nenhum cliente ainda', 'Quando alguém aceitar um acordo em que você vende ou presta serviço, a pessoa aparece aqui, como numa agenda de contatos.', h('button', { class: 'btn', on: { click: () => newAgreement({ role: 'seller' }) } }, icon('plus', 18), t('newSale')));
     const listEl = h('div');
     const paint = () => {
       const q = (f.clq || '').toLowerCase();
@@ -1991,7 +2076,7 @@
     const tabs = [['resumo', 'Resumo'], ['contratos', 'Contratos'], ['pagamentos', 'Pagamentos'], ['comprovantes', 'Comprovantes'], ['observacoes', 'Observações'], ['historico', 'Histórico']];
     const head = h('section', { class: 'detail-head glass' }, h('div', { class: 'row', style: { alignItems: 'center' } }, avatar(p, 64), h('div', { style: { flex: 1, minWidth: 0 } }, h('h2', { style: { margin: '0 0 4px', fontSize: '22px', letterSpacing: '-.035em' }, text: p.name }), h('div', { class: 'row wrap', style: { gap: '6px' } }, pill(...CL_ST[c.status]), c.categories.map((x) => pill(x))),
       h('div', { class: 'small muted', style: { marginTop: '6px' } }, icon('mail', 13), ' ', p.contactEmail ? p.contactEmail : 'Contato não compartilhado por esta pessoa'))),
-      h('div', { class: 'actions' }, h('button', { class: 'btn ghost', on: { click: () => newAgreement() } }, icon('plus', 18), 'Novo acordo'), c.overdueCount ? h('span', { class: 'small muted', text: 'Atrasos são privados: só você e o cliente veem.' }) : null));
+      h('div', { class: 'actions' }, h('button', { class: 'btn ghost', on: { click: () => newAgreement({ role: 'seller' }) } }, icon('plus', 18), t('newSale')), c.overdueCount ? h('span', { class: 'small muted', text: 'Atrasos são privados: só você e o cliente veem.' }) : null));
     const tabBar = h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([k, l]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), on: { click: () => go(`#/cliente/${cid}/${k}`) } }, l)));
     let body;
     const allInst = []; ags.forEach((a) => liveSchedule(a).forEach((s) => allInst.push({ a, s })));
@@ -2056,7 +2141,8 @@
     const dev = [['spark', 'PX AURA', 'Experiência visual · Assinatura HINGABEXIT e Temas Especiais']];
     if (!(STUDIO && STUDIO.founder)) dev.push(['shield', 'PX CORE', 'Central do fundador · indisponível nesta versão']);
     if (!(EMP && EMP.enabled)) dev.push(['users', 'PX PRO', 'Gestão de negócios · ainda não liberado aqui']);
-    dev.push(['mail', 'PX LINK', 'Convites e conexões'], ['handshake', 'Acordo iniciado por qualquer parte', 'Comprador ou vendedor propõe']);
+    dev.push(['mail', 'PX LINK', 'Convites e conexões']);
+    if (S.eitherOn !== true) dev.push(['handshake', 'Acordo iniciado por qualquer parte', 'Comprador ou vendedor propõe']);
     return h('div', { class: 'stack' }, grid,
       h('section', { class: 'dev-section', 'aria-label': 'Em desenvolvimento' }, h('div', { class: 'section-h' }, h('h2', { style: { fontSize: '14px' } }, 'Em desenvolvimento'), h('span', { class: 'dev-tag', text: 'ainda não disponível' })),
         h('div', { class: 'more-grid' }, dev.map(([ic, l, d]) => h('div', { class: 'more-tile glass is-dev', 'aria-disabled': 'true' }, h('span', { class: 'ag-ico' }, icon(ic, 22)), h('b', null, l, ' ', h('span', { class: 'dev-tag', text: 'Em desenvolvimento' })), h('span', { class: 'small muted', text: d }))))));
@@ -2075,8 +2161,9 @@
     if (!S.token) { document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; root.replaceChildren(authView()); return; }
     if (!S.me) { root.replaceChildren(h('div', { class: 'main', style: { paddingTop: '30px' } }, U.skeleton(4))); return; }
     const r = route(), y = window.scrollY;
+    BACKNAV.visit(location.hash || '#/inicio');
     let title, sub, content, fab;
-    const nb = () => ({ label: t('newAgreement'), onClick: newAgreement });
+    const nb = () => ({ label: newLabel(), onClick: openNew });
     if (r.page === 'orcamento' && EMP && EMP.enabled && !(EMP.handles && EMP.handles('orcamento'))) {
       if (EMP.enterEmpresas && EMP.enterEmpresas()) { /* cai no handles abaixo */ }
       else { location.hash = '#/experiencia'; return; }
@@ -2089,7 +2176,7 @@
       case 'inicio': title = t('home'); sub = 'PACTOX · ' + t('tagline'); content = homePage(); fab = nb(); break;
       case 'acordos': title = t('agreements'); sub = `${S.ags.length} acordo(s) · agrupados por contrato`; content = agreementsPage(); fab = nb(); break;
       case 'acordo': { const a = findAg(r.id); title = a ? a.title : t('agreements'); sub = a ? `${role(a) === 'seller' ? 'Você vende para' : 'Você compra de'} ${other(a).name}` : ''; content = detailPage(r.id, r.sub); break; }
-      case 'novo': if (!S.wiz) { newAgreement(); return; } /* carga/recarga direta de #/novo: cria o rascunho e desenha uma única vez */ title = t('newAgreement'); sub = 'Identificação · condições · revisão'; content = wizardPage(); break;
+      case 'novo': if (!S.wiz) { newAgreement(); return; } /* carga/recarga direta de #/novo: cria o rascunho e desenha uma única vez */ title = t(S.wiz.role === 'buyer' ? 'newPurchase' : 'newSale'); sub = 'Identificação · condições · revisão'; content = wizardPage(); break;
       case 'pagamentos': title = t('payments'); sub = 'Parcelas agrupadas por acordo'; content = paymentsPage(); break;
       case 'negociacoes': title = t('negotiations'); sub = 'Propostas, contrapropostas, unificações e antecipações'; content = negotiationsPage(); break;
       case 'unificar': title = 'Unificar dívidas'; sub = 'Some saldos abertos sem perder a origem'; content = unifyPage(); break;
@@ -2113,7 +2200,7 @@
   addEventListener('hashchange', () => { closeSheet(true); S.menu = false; render(); });
   addEventListener('resize', () => { const b = document.querySelector('.tabbar'); if (b) placeTabPill(b); });
   // sincronização ao vivo entre abas (dois usuários no mesmo aparelho)
-  let syncT; (REMOTE ? api._adapter : adapter).subscribe(() => { clearTimeout(syncT); syncT = setTimeout(() => { if (S.token && !S.locked) refresh(); }, 120); });
+  let syncT; (REMOTE ? api._adapter : adapter).subscribe(() => { clearTimeout(syncT); syncT = setTimeout(() => { if (S.token && !S.locked) refresh({ background: true }); }, 120); });
 
   function hideSplash() {
     const sp = document.getElementById('splash'); if (!sp || sp.dataset.out) return;
@@ -2163,6 +2250,6 @@
   const STUDIO = window.PactoStudio || null;
   if (STUDIO) STUDIO.init({ render: () => render(), go, api: REMOTE ? api : null }); // item 3: no modo supabase o Studio fala com a pacto-api real
   const EMP = window.PactoEmpresas || null;
-  if (EMP) EMP.init({ render: () => render(), go, api: REMOTE ? api : null, me: () => S.me });
-  boot().then(hideSplash, (e) => { hideSplash(); console.error(e); toast('Falha ao iniciar: ' + e.message, 'err'); });
+  if (EMP) EMP.init({ render: () => render(), go, api: REMOTE ? api : null, me: () => S.me, back: goBack, canBack: () => BACKNAV.size > 1, err: handleErr });
+  boot().then(hideSplash, (e) => { hideSplash(); try { RES.log.add('boot', e, { op: 'boot' }); } catch {} const f = RES.friendly(e, { what: 'dados' }); toast(RES.isTransient(e) ? 'Não foi possível conectar agora. Verifique a internet.' : 'Não foi possível abrir o aplicativo agora.', 'err', { key: 'boot', action: { label: 'Tentar novamente', onClick: () => location.reload() } }); });
 })();

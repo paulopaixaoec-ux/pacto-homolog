@@ -3,7 +3,7 @@
    NUNCA intercepta nem guarda chamadas da API (Supabase / pacto-api), tokens, comprovantes ou dados financeiros:
    pedidos de outra origem e pedidos que não são GET passam direto para a rede. */
 'use strict';
-const VERSION = '8.2.1-int.3';
+const VERSION = '8.2.1-int.5';
 const CACHE = 'pactox-shell-' + VERSION;
 const ASSETS = [
 "./",
@@ -33,6 +33,7 @@ const ASSETS = [
 "./css/app.css",
 "./css/assinatura.css",
 "./css/empresas.css",
+"./css/resiliencia.css",
 "./css/studio.css",
 "./fonts/inter-latin-ext-wght-normal.woff2",
 "./fonts/inter-latin-wght-normal.woff2",
@@ -49,6 +50,7 @@ const ASSETS = [
 "./js/pwa.js",
 "./js/px-accents.js",
 "./js/remote.js",
+"./js/resiliencia.js",
 "./js/seed.js",
 "./js/studio-theme-lib.js",
 "./js/studio.js",

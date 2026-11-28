@@ -504,8 +504,11 @@
 
   /* ---------- API para o app ---------- */
   const VIEWS = { visao: vVisao, acessos: vAcessos, convites: vConvites, alertas: vAlertas, auditoria: vAuditoria, estudio: vEstudio, aura: () => (root.PactoAura ? root.PactoAura.view() : U.empty('shield', 'Recurso indisponível', '')) };
+  // paleta da build (só homologação) já no primeiro desenho, inclusive no login; chamada aqui, depois de todas as declarações
+  // (curMode/watchMode são const: chamar antes delas dá "Cannot access before initialization").
+  try { applyBuildDefault(); } catch (e) { /* nunca derruba o app: sem a paleta, fica o visual 8.2 */ }
   root.PactoStudio = {
-    init(host) { ST.host = host; applyBuildDefault(); whoami(); },
+    init(host) { ST.host = host; whoami(); },
     refresh() { whoami(); },
     reset() { clearPersonal(); const AU = root.PactoAura; if (AU) AU.reset(); PERS.themes = {}; ST.who = { founder: false }; ST.data = {}; ST.theme = null; ST.themes = null; },
     profileCard,

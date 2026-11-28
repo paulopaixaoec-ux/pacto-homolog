@@ -857,3 +857,22 @@ select { height: 40px; padding: 0 10px; border-radius: 12px; border: 1px solid v
 .dev-tag { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: .02em; padding: 2px 7px; border-radius: 999px; background: rgba(127,127,127,.14); color: var(--ink-2); vertical-align: middle; }
 .more-tile.is-dev { opacity: .62; cursor: default; }
 .app-build { font-size: 11.5px; color: var(--ink-2); text-align: center; margin: 4px 0 0; letter-spacing: .01em; }
+
+/* topo no iPhone (≤ 520px): o título da página não pode virar "Iní…". O seletor PX mostra só o nome (PX ONE / PX PRO) e títulos longos
+   quebram em até 2 linhas; a descrição continua no seletor do Mais e no desktop. Nada muda acima de 520px. */
+@media (max-width: 520px) {
+  .top { gap: 8px; }
+  .top .px-ctx-btn { gap: 6px; padding: 6px 10px 6px 8px; }
+  .top .px-ctx-btn small { display: none; }
+  .top .brand-mini { width: 36px; height: 36px; border-radius: 12px; }
+  .top h1 { font-size: 19px; line-height: 1.12; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+}
+/* formulário de acordo: "Seu papel neste acordo" ocupa a largura toda; no iPhone (≤ 480px) os dois papéis cabem sem corte ("Vendendo · vou receber"). */
+#wz-role .seg { display: flex; width: 100%; }
+#wz-role .seg button { flex: 1 1 0; min-width: 0; }
+@media (max-width: 480px) {
+  #wz-role .seg button { padding: 0 6px; font-size: 12.5px; letter-spacing: -.1px; }
+}
+@media (max-width: 360px) {
+  #wz-role .seg button { white-space: normal; height: auto; min-height: 36px; line-height: 1.15; padding: 4px 6px; }
+}

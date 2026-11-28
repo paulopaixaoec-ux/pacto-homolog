@@ -142,9 +142,9 @@
 
   /* ---------- i18n (interface) ---------- */
   const I18N = {
-    'pt-BR': { calendar: 'Agenda', clients: 'Clientes', assistant: 'Assistente', more: 'Mais', recurring: 'Recorrentes', home: 'Início', agreements: 'Acordos', payments: 'Pagamentos', negotiations: 'Negociações', profile: 'Perfil', projections: 'Projeções', notifications: 'Notificações', newAgreement: 'Novo acordo', buying: 'Comprando', selling: 'Vendendo', search: 'Buscar por título, pessoa ou categoria', all: 'Todos', save: 'Salvar', cancel: 'Cancelar', back: 'Voltar', next: 'Continuar', logout: 'Sair', lock: 'Bloquear agora', switchAccount: 'Trocar de conta', language: 'Idioma', theme: 'Aparência', light: 'Claro', dark: 'Escuro', auto: 'Automático', collapse: 'Recolher menu', activity: 'Atividade', pending: 'Pendências', open: 'Abrir', seeAll: 'Ver todos', tagline: 'O combinado tem valor.', markAll: 'Marcar todas como lidas', security: 'Segurança', prefs: 'Avisos', demo: 'Demonstração' },
-    en: { calendar: 'Calendar', clients: 'Clients', assistant: 'Assistant', more: 'More', recurring: 'Recurring', home: 'Home', agreements: 'Agreements', payments: 'Payments', negotiations: 'Negotiations', profile: 'Profile', projections: 'Projections', notifications: 'Notifications', newAgreement: 'New agreement', buying: 'Buying', selling: 'Selling', search: 'Search by title, person or category', all: 'All', save: 'Save', cancel: 'Cancel', back: 'Back', next: 'Continue', logout: 'Sign out', lock: 'Lock now', switchAccount: 'Switch account', language: 'Language', theme: 'Appearance', light: 'Light', dark: 'Dark', auto: 'Automatic', collapse: 'Collapse menu', activity: 'Activity', pending: 'To do', open: 'Open', seeAll: 'See all', tagline: 'Agreements that hold value.', markAll: 'Mark all as read', security: 'Security', prefs: 'Alerts', demo: 'Demo' },
-    es: { calendar: 'Agenda', clients: 'Clientes', assistant: 'Asistente', more: 'Más', recurring: 'Recurrentes', home: 'Inicio', agreements: 'Acuerdos', payments: 'Pagos', negotiations: 'Negociaciones', profile: 'Perfil', projections: 'Proyecciones', notifications: 'Notificaciones', newAgreement: 'Nuevo acuerdo', buying: 'Comprando', selling: 'Vendiendo', search: 'Buscar por título, persona o categoría', all: 'Todos', save: 'Guardar', cancel: 'Cancelar', back: 'Volver', next: 'Continuar', logout: 'Salir', lock: 'Bloquear ahora', switchAccount: 'Cambiar de cuenta', language: 'Idioma', theme: 'Apariencia', light: 'Claro', dark: 'Oscuro', auto: 'Automático', collapse: 'Contraer menú', activity: 'Actividad', pending: 'Pendientes', open: 'Abrir', seeAll: 'Ver todos', tagline: 'Lo acordado tiene valor.', markAll: 'Marcar todo como leído', security: 'Seguridad', prefs: 'Avisos', demo: 'Demostración' },
+    'pt-BR': { calendar: 'Agenda', clients: 'Clientes', assistant: 'Assistente', more: 'Mais', recurring: 'Recorrentes', home: 'Início', agreements: 'Acordos', payments: 'Pagamentos', negotiations: 'Negociações', profile: 'Perfil', projections: 'Projeções', notifications: 'Notificações', newAgreement: 'Novo acordo', newPurchase: 'Nova compra', newSale: 'Nova venda', buying: 'Comprando', selling: 'Vendendo', search: 'Buscar por título, pessoa ou categoria', all: 'Todos', save: 'Salvar', cancel: 'Cancelar', back: 'Voltar', next: 'Continuar', logout: 'Sair', lock: 'Bloquear agora', switchAccount: 'Trocar de conta', language: 'Idioma', theme: 'Aparência', light: 'Claro', dark: 'Escuro', auto: 'Automático', collapse: 'Recolher menu', activity: 'Atividade', pending: 'Pendências', open: 'Abrir', seeAll: 'Ver todos', tagline: 'O combinado tem valor.', markAll: 'Marcar todas como lidas', security: 'Segurança', prefs: 'Avisos', demo: 'Demonstração' },
+    en: { calendar: 'Calendar', clients: 'Clients', assistant: 'Assistant', more: 'More', recurring: 'Recurring', home: 'Home', agreements: 'Agreements', payments: 'Payments', negotiations: 'Negotiations', profile: 'Profile', projections: 'Projections', notifications: 'Notifications', newAgreement: 'New agreement', newPurchase: 'New purchase', newSale: 'New sale', buying: 'Buying', selling: 'Selling', search: 'Search by title, person or category', all: 'All', save: 'Save', cancel: 'Cancel', back: 'Back', next: 'Continue', logout: 'Sign out', lock: 'Lock now', switchAccount: 'Switch account', language: 'Language', theme: 'Appearance', light: 'Light', dark: 'Dark', auto: 'Automatic', collapse: 'Collapse menu', activity: 'Activity', pending: 'To do', open: 'Open', seeAll: 'See all', tagline: 'Agreements that hold value.', markAll: 'Mark all as read', security: 'Security', prefs: 'Alerts', demo: 'Demo' },
+    es: { calendar: 'Agenda', clients: 'Clientes', assistant: 'Asistente', more: 'Más', recurring: 'Recurrentes', home: 'Inicio', agreements: 'Acuerdos', payments: 'Pagos', negotiations: 'Negociaciones', profile: 'Perfil', projections: 'Proyecciones', notifications: 'Notificaciones', newAgreement: 'Nuevo acuerdo', newPurchase: 'Nueva compra', newSale: 'Nueva venta', buying: 'Comprando', selling: 'Vendiendo', search: 'Buscar por título, persona o categoría', all: 'Todos', save: 'Guardar', cancel: 'Cancelar', back: 'Volver', next: 'Continuar', logout: 'Salir', lock: 'Bloquear ahora', switchAccount: 'Cambiar de cuenta', language: 'Idioma', theme: 'Apariencia', light: 'Claro', dark: 'Oscuro', auto: 'Automático', collapse: 'Contraer menú', activity: 'Actividad', pending: 'Pendientes', open: 'Abrir', seeAll: 'Ver todos', tagline: 'Lo acordado tiene valor.', markAll: 'Marcar todo como leído', security: 'Seguridad', prefs: 'Avisos', demo: 'Demostración' },
   };
   let LANG = 'pt-BR';
   const t = (k) => (I18N[LANG] && I18N[LANG][k]) || I18N['pt-BR'][k] || k;
@@ -183,13 +183,22 @@
   }
 
   /* ---------- toast, sheet ---------- */
-  function toast(msg, kind = 'ok') {
-    const host = document.getElementById('toasts');
-    const el = h('div', { class: 'toast glass ' + kind, role: kind === 'err' ? 'alert' : 'status' }, icon(kind === 'err' ? 'alert' : 'check', 18), h('span', { text: msg }));
+  /** toast: sem repetição (mesmo texto visível ou recém-mostrado = um só), nunca texto técnico, e com botão opcional ("Tentar novamente"). */
+  const GATE = root.PactoRes ? root.PactoRes.createToastGate() : null;
+  function toast(msg, kind = 'ok', opts = {}) {
+    const RES = root.PactoRes, host = document.getElementById('toasts'); if (!host) return;
+    if (kind === 'err' && RES && RES.looksTechnical(msg)) { try { RES.log.add('toast', { code: 'RAW', message: msg }, { op: 'toast' }); } catch {} msg = 'Não foi possível concluir agora. Tente novamente.'; }
+    const key = opts.key || (kind + ':' + msg);
+    const dup = [...host.children].find((x) => x.dataset.key === key);
+    if (dup) { clearTimeout(dup._t); dup._t = setTimeout(() => dismiss(dup), kind === 'err' ? 5200 : 3400); return; }
+    if (GATE && !GATE.allow(key, kind)) return;
+    const action = opts.action && opts.action.label ? h('button', { class: 'toast-act', type: 'button', on: { click: () => { dismiss(el); try { opts.action.onClick && opts.action.onClick(); } catch {} } } }, opts.action.label) : null;
+    const el = h('div', { class: 'toast glass ' + kind, role: kind === 'err' ? 'alert' : 'status', dataset: { key } }, icon(kind === 'err' ? 'alert' : 'check', 18), h('span', { class: 'toast-msg', text: msg }), action);
     host.appendChild(el);
     requestAnimationFrame(() => el.classList.add('in'));
-    setTimeout(() => { el.classList.remove('in'); setTimeout(() => el.remove(), 400); }, kind === 'err' ? 5200 : 3400);
+    el._t = setTimeout(() => dismiss(el), action ? 9000 : (kind === 'err' ? 5200 : 3400));
   }
+  function dismiss(el) { clearTimeout(el._t); el.classList.remove('in'); setTimeout(() => el.remove(), 400); }
   let lastFocus = null;
   function sheet(title, body, { wide = false, onClose } = {}) {
     closeSheet(true);

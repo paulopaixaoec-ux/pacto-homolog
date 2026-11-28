@@ -291,12 +291,16 @@
       /* ----- acordos ----- */
       async listAgreements(token) { return authedRead(token, (s, u) => s.agreements.filter((a) => C.isParty(a, u.id))); },
       async getAgreement(token, id) { return authedRead(token, (s, u) => { const a = s.agreements.find((x) => x.id === id); if (!a) fail('NOT_FOUND', 'Acordo não encontrado.'); C.assertParty(a, u.id); return a; }); },
-      async createAgreement(token, { meta, buyerEmail, terms, reason }) {
+      async createAgreement(token, { meta, buyerEmail, counterpartEmail, terms, reason, initiatorRole } = {}) {
+        /* Papel financeiro (t103u): quem cria é SEMPRE o próprio usuário da sessão e só pode se declarar credor ('seller', default)
+           ou devedor ('buyer'). Não existe forma de criar em nome de terceiro: ids de vendedor/comprador vindos do cliente são ignorados. */
+        const role = C.normalizeInitiatorRole(initiatorRole);
         const t = C.normalizeTerms(terms); const termsHash = await C.sha256Hex(C.canonical(t));
         return authed(token, async (s, u) => {
           requireVerified(u);
           let origin = null;
           if (meta && meta.fromAgreementId) {
+            if (role !== 'seller') fail('VALIDATION', 'A conversão de um acordo é feita por quem presta o serviço (credor).');
             origin = s.agreements.find((x) => x.id === meta.fromAgreementId);
             if (!origin) fail('NOT_FOUND', 'Acordo de origem não encontrado.');
             C.assertParty(origin, u.id);
@@ -305,13 +309,25 @@
             if (!buyerEmail) buyerEmail = s.users.find((x) => x.id === origin.buyerId).email;
             else if (normEmail(buyerEmail) !== s.users.find((x) => x.id === origin.buyerId).email) fail('VALIDATION', 'A conversão é feita com o mesmo cliente do acordo de origem.');
           }
-          const e = normEmail(buyerEmail); if (!C.isEmail(e)) fail('VALIDATION', 'E-mail do comprador inválido.');
+          const other = role === 'buyer' ? (counterpartEmail || buyerEmail) : (buyerEmail || counterpartEmail);
+          const e = normEmail(other); if (!C.isEmail(e)) fail('VALIDATION', role === 'buyer' ? 'E-mail do vendedor/credor inválido.' : 'E-mail do comprador inválido.');
           if (e === u.email) fail('VALIDATION', 'Você não pode criar um acordo com você mesmo.');
-          const buyer = s.users.find((x) => x.email === e && x.emailVerified);
-          const ag = C.createAgreement({ id: uid('agr'), sellerId: u.id, buyerId: buyer ? buyer.id : null, buyerEmail: buyer ? null : e, meta, terms: t, at: at(), termsHash, reason });
+          const cp = s.users.find((x) => x.email === e && x.emailVerified);
+          let ag;
+          if (role === 'buyer') {
+            /* devedor inicia: o credor PRECISA já ter conta verificada (o convite ao credor sem conta aguarda decisão do Dexter, NB-18 D1) */
+            if (!cp) fail('CONFLICT', 'Para registrar uma compra, quem vende precisa ter conta verificada no PACTOX. O convite a quem ainda não tem conta não está liberado.');
+            ag = C.createAgreement({ id: uid('agr'), sellerId: cp.id, buyerId: u.id, buyerEmail: null, meta, terms: t, at: at(), termsHash, reason: reason || 'Registro iniciado por quem vai pagar', createdBy: u.id });
+          } else {
+            ag = C.createAgreement({ id: uid('agr'), sellerId: u.id, buyerId: cp ? cp.id : null, buyerEmail: cp ? null : e, meta, terms: t, at: at(), termsHash, reason, createdBy: u.id });
+          }
           s.agreements.unshift(ag);
-          await log(s, 'agreement.proposed', u.id, ag.id, { version: 1, title: ag.title, billing: ag.billing, totalCents: t.totalCents || t.amountCents, count: t.count || 0, termsHash, fromAgreementId: ag.fromAgreementId || null });
-          if (buyer) { notify(s, buyer.id, { type: 'proposal', title: 'Nova proposta de acordo', body: `${u.name} propôs “${ag.title}” · versão 1.`, agreementId: ag.id, amountCents: t.totalCents || t.amountCents }); emit(s, 'negotiation.created', { recipientId: buyer.id, agreementId: ag.id, data: { version: 1, billing: ag.billing } }); }
+          await log(s, 'agreement.proposed', u.id, ag.id, { version: 1, title: ag.title, billing: ag.billing, totalCents: t.totalCents || t.amountCents, count: t.count || 0, termsHash, fromAgreementId: ag.fromAgreementId || null, initiatorRole: role });
+          if (cp) {
+            const why = role === 'buyer' ? `${u.name} registrou “${ag.title}” como comprador (vai pagar) · versão 1. Confirme se está certo.` : `${u.name} propôs “${ag.title}” · versão 1.`;
+            notify(s, cp.id, { type: 'proposal', title: role === 'buyer' ? 'Compra registrada por quem vai pagar' : 'Nova proposta de acordo', body: why, agreementId: ag.id, amountCents: t.totalCents || t.amountCents });
+            emit(s, 'negotiation.created', { recipientId: cp.id, agreementId: ag.id, data: { version: 1, billing: ag.billing, initiatorRole: role } });
+          }
           else mail(s, e, 'Você recebeu uma proposta no PACTOX', `${u.name} propôs um acordo: ${ag.title}. Crie sua conta com este e-mail para responder.`);
           return ag;
         });

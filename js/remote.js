@@ -9,6 +9,11 @@
 })(typeof self !== 'undefined' ? self : this, function (C, API) {
   'use strict';
   const { PactoError } = API;
+  // t104u: resiliência (erros amigáveis, log protegido, repetição, chamadas únicas) — módulo próprio, sem rede
+  const RES = (typeof module === 'object' && module.exports && typeof require === 'function') ? require('./resiliencia.js') : ((typeof self !== 'undefined' && self.PactoRes) || null);
+  const WHATLBL = { perfil: 'dados', contatos: 'contatos', acordos: 'acordos', 'unificações': 'acordos', 'histórico': 'dados', 'notificações': 'notificações', 'saída': 'dados' };
+  const SAFE_PX = new Set(['contacts.list', 'contacts.fields', 'contacts.setFields', 'appointments.list', 'quotes.list']); // leituras e gravações idempotentes: podem repetir sozinhas
+  const SAFE_WS = new Set(['ws.list', 'ws.agreements']);
   const WRITE = ['claim', 'updateProfile', 'createAgreement', 'propose', 'respond', 'addNote', 'reportPayment', 'reviewPayment', 'proposeEarly', 'respondEarly', 'reportEarly', 'reviewEarly', 'proposeConsolidation', 'respondConsolidation', 'runReminders', 'muteAgreement', 'proposeDelay', 'respondDelay', 'markRead', 'findUserByEmail', 'auditLog', 'verifyLog'];
   const READ = ['me', 'contacts', 'listAgreements', 'getAgreement', 'listConsolidations', 'assistantStatus', 'listOutbox', 'calendar', 'clients', 'clientDetail', 'dashboards', 'listNotifications', 'feed', 'projections'];
 
@@ -58,7 +63,10 @@
     };
   }
 
-  function createRemoteAPI({ supabase: sb, functionsUrl, anonKey, clock = { now: () => new Date() }, redirectTo, functionsRegion, lockStore: lockStoreOpt, proofClient }) {
+  function createRemoteAPI({ supabase: sb, functionsUrl, anonKey, clock = { now: () => new Date() }, redirectTo, functionsRegion, lockStore: lockStoreOpt, proofClient, resilience = {} }) {
+    const R_DELAYS = resilience.delays || [700, 2000, 5000], R_SLEEP = resilience.sleep || undefined, RESUME_MS = resilience.resumeDebounceMs ?? 250;
+    const logd = (kind, e, ctx) => { try { if (RES) RES.log.add(kind, e, ctx); } catch {} };
+    const withRetry = (fn, opts = {}) => (RES ? RES.retry(fn, { tries: 3, delays: R_DELAYS, sleep: R_SLEEP, waitForOnline: false, ...opts }) : fn());
     const now = () => clock.now();
     // o link de recuperação volta para a mesma página (dentro da lista de URLs permitidas do Supabase) com um marcador de ação
     const recoveryUrl = String(redirectTo || '') + (String(redirectTo || '').includes('?') ? '&' : '?') + 'acao=nova-senha';
@@ -129,7 +137,7 @@
       locked = true;
       if (persist) { writeLock({ locked: true }); serverLock(); }
       if (channel) { try { sb.removeChannel(channel); } catch {} channel = null; }
-      clearInterval(pollT); pollT = null; rtStatus = 'off'; snap = null; snapP = null; dirty = true;
+      clearInterval(pollT); pollT = null; clearTimeout(rtT); rtT = null; rtStatus = 'off'; snap = null; snapP = null; dirty = true;
     }
     function lockedErr() { return new PactoError('LOCKED', 'Sessão bloqueada por inatividade.'); }
 
@@ -178,7 +186,52 @@
       startSync(session.user.id, session.access_token);
       return LT;
     }
-    function stopLocal() { LT = null; LKEY = null; snap = null; dirty = true; locked = false; lockUid = ''; try { lockStore.del(); } catch {} if (channel) { try { sb.removeChannel(channel); } catch {} channel = null; } clearInterval(pollT); rtStatus = 'off'; }
+    function stopLocal() { LT = null; LKEY = null; snap = null; dirty = true; locked = false; lockUid = ''; try { lockStore.del(); } catch {} if (channel) { try { sb.removeChannel(channel); } catch {} channel = null; } clearInterval(pollT); clearTimeout(rtT); rtT = null; rtStatus = 'off'; }
+
+    /* ---------- t104u · Realtime que se recupera sozinho + retorno do app suspenso (iOS) ---------- */
+    let rtFails = 0, rtT = null, rtWasDown = false;
+    const unref = (t) => { if (t && typeof t.unref === 'function') t.unref(); return t; };
+    /** canal caiu (rede, iOS suspendeu o WebSocket): tenta de novo com espera crescente (2 s, 5 s, 15 s, 30 s, 60 s), só se a pessoa está dentro e desbloqueada */
+    function scheduleRtReconnect() {
+      if (rtT || !LT || locked) return;
+      const d = [2000, 5000, 15000, 30000, 60000][Math.min(rtFails, 4)]; rtFails++;
+      rtT = unref(setTimeout(async () => {
+        rtT = null; if (!LT || locked) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') { rtWasDown = true; return; } // em segundo plano: espera voltar (o retorno reconecta)
+        try { const s = await recoverSession(60); if (s && LT && !locked) startSync(s.user.id, s.access_token); } catch { scheduleRtReconnect(); }
+      }, d));
+    }
+    function realtimeLooksDead() {
+      if (!channel) return true;
+      if (rtStatus !== 'SUBSCRIBED') return true;
+      try { if (sb.realtime && typeof sb.realtime.isConnected === 'function' && !sb.realtime.isConnected()) return true; } catch {}
+      return false;
+    }
+    const suspendedAt = { t: 0 };
+    /** UM retorno por vez, mesmo que visibilitychange, pageshow, focus e online cheguem juntos */
+    const resumeFlight = (RES ? RES.coalesce : (f) => f)(async () => {
+      try {
+        const s1 = await recoverSession(120);
+        if (!s1) return false;
+        if (LT && !locked && !isLocked() && realtimeLooksDead()) { clearTimeout(rtT); rtT = null; rtWasDown = true; startSync(s1.user.id, s1.access_token); }
+        emit(); // marca "sujo": a tela faz UMA leitura nova (com repetição se a rede ainda estiver acordando)
+        return true;
+      } catch (e) { logd('resume', e, { op: 'resume' }); return false; }
+    }, { trailing: false });
+    let resumeT = null;
+    function scheduleResume() {
+      if (resumeT) return;
+      resumeT = unref(setTimeout(() => {
+        resumeT = null;
+        retryServerLock();
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        try { sb.auth.startAutoRefresh(); } catch {}
+        if (!LT) return;
+        // o bloqueio por inatividade vem ANTES de tudo: vencido, trava (e a tela de senha/MFA aparece) em vez de ler dados
+        if (isLocked()) return;
+        resumeFlight();
+      }, RESUME_MS));
+    }
 
     /** Realtime privado: o token do canal precisa acompanhar a sessão (JWT de 600 s). */
     function rtAuth(token) { try { if (token && sb.realtime && typeof sb.realtime.setAuth === 'function') { const r = sb.realtime.setAuth(token); if (r && r.catch) r.catch(() => {}); } } catch {} }
@@ -187,18 +240,22 @@
       rtAuth(token);
       // canal PRIVADO 'pacto-<uid>': com “Allow public access” desligado, o Realtime só aceita canais privados;
       // a política em realtime.messages só deixa cada pessoa entrar no próprio tópico. Os eventos de tabela seguem o RLS.
-      channel = sb.channel('pacto-' + uid, { config: { private: true } })
+      let ch = null; channel = ch = sb.channel('pacto-' + uid, { config: { private: true } })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'agreements' }, emit)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'consolidations' }, emit)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: 'user_id=eq.' + uid }, emit)
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'events' }, emit)
-        .subscribe((status) => { rtStatus = status; });
+        .subscribe((status) => {
+          if (ch && channel !== ch) return; // canal antigo sendo trocado
+          rtStatus = status;
+          if (status === 'SUBSCRIBED') { rtFails = 0; clearTimeout(rtT); if (rtWasDown) { rtWasDown = false; emit(); } } // voltou: confere o que perdeu, uma vez
+          else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') { rtWasDown = true; scheduleRtReconnect(); }
+        });
       clearInterval(pollT);
       // reserva: se o Realtime cair, confere a cada 20 s; com Realtime ativo, a cada 2 min
       let tick = 0;
       pollT = setInterval(() => { tick++; if (rtStatus !== 'SUBSCRIBED' || tick % 6 === 0) emit(); }, 20000);
       if (pollT && typeof pollT.unref === 'function') pollT.unref(); // só Node (testes): não segura o processo
-      if (typeof window !== 'undefined') window.addEventListener('focus', emit);
     }
 
     // último par access+refresh que vimos: se getSession() devolver null após uma falha transitória
@@ -243,7 +300,15 @@
       if (s) return s;
       throw new PactoError('UNAUTHENTICATED', 'Sua sessão terminou. Entre novamente.');
     }
-    function q(res, what) { if (res.error) throw new PactoError('NETWORK', 'Falha ao ler ' + what + ': ' + res.error.message); return res.data; }
+    /** erro de leitura: a mensagem é limpa (sem "TypeError: Load failed"); o detalhe técnico fica em .detail e vai só para o log protegido */
+    function q(res, what) {
+      if (res.error) {
+        const pe = new PactoError('NETWORK', 'Não foi possível atualizar seus ' + (WHATLBL[what] || what) + '.');
+        pe.what = what; pe.detail = 'Falha ao ler ' + what + ': ' + res.error.message; pe.httpStatus = res.status || 0;
+        throw pe;
+      }
+      return res.data;
+    }
 
     async function loadSnapshot() {
       if (isLocked()) throw lockedErr();
@@ -277,7 +342,13 @@
       if (!LT) throw new PactoError('UNAUTHENTICATED', 'Entre novamente.');
       if (isLocked()) throw lockedErr();
       if (dirty || !snap) {
-        if (!snapP) snapP = loadSnapshot().then((s) => { snap = s; dirty = false; snapP = null; return s; }, (e) => { snapP = null; throw e; });
+        if (!snapP) {
+          // uma leitura só, mesmo com várias telas pedindo; falha transitória (rede que acabou de voltar, iOS acordando) repete com espera
+          snapP = withRetry(() => loadSnapshot(), {
+            shouldRetry: (e) => !!LT && !locked && !!RES && RES.isTransient(e),
+            onRetry: async (e) => { logd('retry', e, { op: e && e.what }); if (e && (e.httpStatus === 401 || /JWT|expired/i.test(String(e.detail || e.message)))) { try { await recoverSession(0, true); } catch {} } },
+          }).then((s) => { snap = s; dirty = false; snapP = null; return s; }, (e) => { snapP = null; if (!e || e.code !== 'LOCKED') logd('read', e, { op: e && e.what }); throw e; });
+        }
         await snapP;
       }
       // sessão local reflete atividade/bloqueio reais deste aparelho
@@ -324,11 +395,11 @@
             functionsRegion ? { 'x-region': functionsRegion } : {}),
           body: JSON.stringify({ method, args: encodeArgs(args) }),
         });
-      } catch (e) { throw new PactoError('NETWORK', 'Sem conexão com o servidor. Verifique a internet e tente de novo.'); }
+      } catch (e) { const pe = new PactoError('NETWORK', 'Sem conexão com o servidor. Verifique a internet e tente de novo.'); pe.detail = String((e && e.message) || e); pe.what = String(method).slice(0, 40); logd('invoke', pe, { op: method }); throw pe; }
       let body = null; try { body = await res.json(); } catch {}
       if (!res.ok || !body || body.error) {
         const e = (body && body.error) || {};
-        const pe = new PactoError(e.code || 'SERVER', e.message || 'O servidor recusou a operação (' + res.status + ').'); pe.httpStatus = res.status;
+        const pe = new PactoError(e.code || 'SERVER', e.message || 'O servidor recusou a operação (' + res.status + ').'); pe.httpStatus = res.status; if (e.details && typeof e.details === 'object') pe.details = e.details;
         if (res.status === 423 && LT && !locked) { applyLock(true); notifyLocked(); }
         if (res.status === 401) Object.defineProperty(pe, 'sentToken', { value: session.access_token, enumerable: false });
         throw pe;
@@ -506,8 +577,12 @@
         catch (e) { return { status: (e && e.httpStatus) || 0, body: { error: { code: (e && e.code) || 'SERVER', message: (e && e.message) || 'Falha' } } }; }
       },
       /* item 5 · PX PRO / either.* : mesma porta da pacto-api. Lançam PactoError (404 quando a flag está desligada). */
-      async ws(method, opts) { return invoke(method, [opts || {}]); },
-      async px(method, opts) { return invoke(method, [opts || {}]); },
+      async ws(method, opts) { return SAFE_WS.has(method) ? withRetry(() => invoke(method, [opts || {}])) : invoke(method, [opts || {}]); },
+      /** leituras e gravações idempotentes repetem sozinhas (com espera) em falha de rede; cadastro novo só repete com requestId (o servidor reconhece o reenvio) */
+      async px(method, opts) {
+        const safe = SAFE_PX.has(method) || (method === 'contacts.upsert' && opts && (opts.requestId || opts.id));
+        return safe ? withRetry(() => invoke(method, [opts || {}])) : invoke(method, [opts || {}]);
+      },
       async either(method, opts) { return invoke(method, [opts || {}]); },
       async mfaStatus() {
         const { data, error } = await sb.auth.mfa.listFactors(); if (error) throw authErr(error);
@@ -543,7 +618,9 @@
         return r;
       },
       /** Chamado ao voltar ao app (aba visível, foco, rede de volta): renova a sessão se estiver perto de vencer. */
-      async resumeSession() { if (!LT) return false; try { const s1 = await recoverSession(120); if (!s1) return false; emit(); return true; } catch { return false; } },
+      async resumeSession() { if (!LT) return false; return resumeFlight(); },
+      /** diagnóstico local protegido (sem tokens nem dados pessoais) — interface para o futuro HIX SENTINEL */
+      diagnostics() { return RES ? RES.log.export({ version: (typeof window !== 'undefined' && window.PACTO_BUILD && window.PACTO_BUILD.version) || '' }) : { entries: [] }; },
       async mfaUnenroll(factorId) {
         const { error } = await sb.auth.mfa.unenroll({ factorId }); if (error) throw (/aal2|AAL2/.test(error.message) ? new PactoError('MFA_REQUIRED', 'Confirme com o código atual antes de desativar.') : authErr(error));
         await sb.auth.refreshSession().catch(() => {});
@@ -576,10 +653,16 @@
 
     if (typeof document !== 'undefined' && typeof window !== 'undefined') {
       // supabase-js já renova sozinho (autoRefreshToken); aqui garantimos a renovação ao VOLTAR (celular que dormiu, aba em segundo plano)
-      const onResume = () => { retryServerLock(); if (document.visibilityState === 'visible') { try { sb.auth.startAutoRefresh(); } catch {} api.resumeSession(); } };
-      document.addEventListener('visibilitychange', onResume);
+      // visibilitychange, pageshow, focus, online e resume chegam quase juntos ao voltar: viram UM retorno (com bloqueio por inatividade checado primeiro)
+      const onResume = () => scheduleResume();
+      const onHide = () => { suspendedAt.t = Date.now(); };
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') onHide(); else onResume(); });
       window.addEventListener('pageshow', onResume);
+      window.addEventListener('focus', onResume);
       window.addEventListener('online', onResume);
+      window.addEventListener('pagehide', onHide);
+      document.addEventListener('resume', onResume);
+      window.addEventListener('offline', () => { rtWasDown = true; });
     }
     // outra aba bloqueou/desbloqueou: acompanha na hora (evento storage)
     if (lockStore.watch) lockStore.watch(() => {
