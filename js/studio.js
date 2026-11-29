@@ -43,7 +43,7 @@
   const POLICY = { open: 'Aberto', invite_only: 'Só por convite', closed: 'Fechado' };
   const SEV = { info: ['Info', ''], atencao: ['Atenção', 'warn'], alta: ['Alta', 'danger'] };
   const ALERT = { novo_cadastro: 'Novo cadastro', cadastro_sem_convite: 'Cadastro sem convite', cadastro_fechado: 'Cadastro com portas fechadas', mfa_falhas: 'Falhas no autenticador', desbloqueio_falhas: 'Falhas no desbloqueio', medida_tentou_entrar: 'Conta com medida tentou entrar', medida_venceu: 'Medida venceu', convite_expirado: 'Convite expirou', acesso_negado_studio: 'Acesso negado ao Studio' };
-  const TABS = [['visao', 'grid', 'Visão Geral'], ['acessos', 'users', 'Acessos e Atividade'], ['convites', 'mail', 'Convites'], ['alertas', 'bell', 'Alertas'], ['auditoria', 'shield', 'Auditoria'], ['estudio', 'spark', 'Estúdio Visual']];
+  const TABS = [['visao', 'grid', 'Visão Geral'], ['acessos', 'users', 'Acessos e Atividade'], ['convites', 'mail', 'Convites'], ['pxlink', 'handshake', 'PX LINK'], ['alertas', 'bell', 'Alertas'], ['auditoria', 'shield', 'Auditoria'], ['estudio', 'spark', 'Estúdio Visual']];
   const AURA_TAB = ['aura', 'spark', 'PX AURA'];   // item 7: só aparece quando o servidor diz enabled:true (fundador + flags); PX AURA = Temas Especiais
   const st = (x) => { const [l, k] = STATUS[x] || [x, '']; return pill(l, k); };
   const dt = (v) => (v ? new Date(v).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' }) : '—');
@@ -57,6 +57,7 @@
     visao: async () => ({ ov: await need('studio.overview') }),
     acessos: async () => ({ acc: await need('studio.accounts', { period: ST.fp, basis: ST.fb, status: ST.fs === 'todas' ? null : ST.fs, kind: ST.fk === 'todas' ? null : ST.fk }), tl: await need('studio.timeline', { limit: 40 }), all: await need('studio.accounts') }),
     convites: async () => ({ inv: await need('studio.invite.list'), ov: await need('studio.overview'), res: await need('studio.accounts', { kind: 'reservada_seed' }) }),
+    pxlink: async () => ({ m: await need('studio.link.metrics', { days: ST.pxDays || 30 }) }),   // NB-33: agregados do PX LINK (sem PII, sem dado financeiro)
     alertas: async () => ({ al: await need('studio.alerts') }),
     auditoria: async () => ({ au: await need('studio.audit', { limit: 60 }), ret: await need('studio.retention.review') }),
     estudio: async () => ({ themes: await need('studio.theme.list') }),
@@ -113,7 +114,7 @@
 
   /* ---------- módulos: acento próprio de cada módulo SÓ aqui no PX CORE (ícones, títulos, indicadores); o app não muda de cor por módulo ---------- */
   const MODS = [['one', 'PX ONE', 'Acordos pessoais', 'ativo', 'ok'], ['pro', 'PX PRO', 'Espaço de empresas', 'ativo', 'ok'], ['aura', 'PX AURA', 'Temas Especiais', null, null],
-    ['lab', 'PX LAB', 'Laboratório · só fundador', 'planejado', 'muted'], ['coin', 'PX COIN', 'Futuro · sem dados ainda', 'futuro', 'muted'], ['link', 'PX LINK', 'Conexões · em estudo', 'planejado', 'muted'], ['core', 'PX CORE', 'Central do fundador', 'ativo', 'ok']];
+    ['lab', 'PX LAB', 'Laboratório · só fundador', 'planejado', 'muted'], ['coin', 'PX COIN', 'Futuro · sem dados ainda', 'futuro', 'muted'], ['link', 'PX LINK', 'Convites e conexões', 'ativo', 'ok'], ['core', 'PX CORE', 'Central do fundador', 'ativo', 'ok']];
   function modulesCard() {
     const AC = root.PxCoreAccents; const m = curMode(); let acc = null;
     try { const pal = (PERS.themes[m] && PERS.themes[m].tokens && PERS.themes[m].tokens.palette) || 'jade'; acc = AC && HB ? AC.deriveAll(HB.tokensOf(HB.mapPaletteId ? HB.mapPaletteId(pal) : pal, m), m).modules : null; } catch { acc = null; }
@@ -502,8 +503,38 @@
     }, () => { ST.who = { founder: false }; clearPersonal(); PERS.themes = {}; if (AU) AU.reset(); });
   }
 
+
+  /* NB-33 · PX LINK: crescimento orgânico (só fundador). Tudo agregado: sem e-mails, nomes, ids de acordo ou valores. "Compartilhado" = a pessoa iniciou o envio; não prova entrega nem leitura. */
+  const PURPOSE_LBL = { financas: 'Organizar finanças', compras: 'Controlar compras e pagamentos', vendas: 'Gerenciar vendas e recebimentos', emprestimos: 'Controlar empréstimos', negocio: 'Administrar negócio', clientes: 'Gerenciar clientes ou alunos', explorar: 'Explorar o PACTOX' };
+  const cellN = (c) => (c && typeof c === 'object' ? null : (c || 0));
+  const cellTxt = (c) => (c && typeof c === 'object' ? '<' + c.min : String(c || 0));
+  function vPxLink() {
+    const d = ST.data.pxlink; if (!d) return loading();
+    const m = d.m, u = m.users || {}, i = m.invites || {}, cv = m.conversion || {}, ob = m.onboarding || {}, fl = m.flags || {};
+    const pct = (x) => (typeof x === 'number' ? Math.round(x * 100) + '%' : '—');
+    const kpi = (label, v) => h('div', { class: 'pxl-m-k' }, h('b', { class: 'num', text: String(v) }), h('span', { text: label }));
+    const row = (label, v, max, suf = '') => h('div', { class: 'pxl-m-row' }, h('span', { text: label }), h('span', { class: 'pxl-m-track', 'aria-hidden': 'true' }, h('span', { class: 'pxl-m-fill', style: { width: (cellN(v) === null ? 0 : Math.max(3, (cellN(v) / Math.max(1, max)) * 100)) + '%' } })), h('b', { class: 'num', text: cellTxt(v) + (cellN(v) === null ? '' : suf) }));
+    const purposes = Object.entries(ob.purposes || {}), pmax = Math.max(1, ...purposes.map(([, v]) => cellN(v) || 0));
+    const rc = ob.recommended || {}, rmax = Math.max(1, ...Object.values(rc).map((v) => cellN(v) || 0));
+    const days = seg([['7', '7 dias'], ['30', '30 dias'], ['90', '90 dias']], String(ST.pxDays || 30), (v) => { ST.pxDays = Number(v); invalidate('pxlink'); ST.host.render(); }, 'Período');
+    return h('div', { class: 'st-page' },
+      h('section', { class: 'st-hero sheen' }, h('div', { class: 'eyebrow', text: 'PX LINK · Convites e conexões' }), h('div', { class: 'big num', text: String(i.generated ?? 0) }), h('div', { class: 'what', text: `convites gerados nos últimos ${m.windowDays} dias` }),
+        h('div', { class: 'when', text: `${u.viaPxLink || 0} de ${u.new || 0} novos usuários chegaram por convite` }), h('div', { class: 'hero-meta' }, h('span', { class: 'hero-chip' }, icon('handshake', 14), 'PX LINK ' + (fl.link ? 'ligado' : 'desligado')), h('span', { class: 'hero-chip' }, icon('spark', 14), 'Primeiro cadastro ' + (fl.onboarding ? 'ligado' : 'desligado')))),
+      h('div', { class: 'st-filter-row' }, days),
+      card('Funil dos convites', pill('agregado', 'muted'), h('div', { class: 'pxl-m-grid' }, kpi('Convites gerados', i.generated), kpi('Compartilhamento iniciado', i.shareStarted), kpi('Convites acessados', i.accessed), kpi('Cadastros pelo convite', i.signedUp), kpi('Viraram acordo ativo', i.toActiveAgreement), kpi('Cancelados ou encerrados', i.cancelledOrClosed), kpi('Expirados', i.expired), kpi('Reenviados (novo link)', i.reissued)),
+        h('p', { class: 'pxl-m-note', text: 'Compartilhamento iniciado = a pessoa abriu o envio (WhatsApp, e-mail ou copiar). Não prova entrega nem leitura. Acessado = 1ª interação autenticada ou pedido de cadastro; abrir ou pré-visualizar o link não conta.' })),
+      card('Conversão', null, h('div', { class: 'pxl-m-bars' }, row('Acessados por convite gerado', cv.accessedPerGenerated === null ? 0 : Math.round((cv.accessedPerGenerated || 0) * 100), 100, '%'), row('Cadastros por convite gerado', cv.signedUpPerGenerated === null ? 0 : Math.round((cv.signedUpPerGenerated || 0) * 100), 100, '%'), row('Acordos ativos por convite gerado', cv.activeAgreementPerGenerated === null ? 0 : Math.round((cv.activeAgreementPerGenerated || 0) * 100), 100, '%')),
+        h('p', { class: 'pxl-m-note', text: `Acessados ${pct(cv.accessedPerGenerated)} · Cadastros ${pct(cv.signedUpPerGenerated)} · Acordos ativos ${pct(cv.activeAgreementPerGenerated)} (em %, sobre convites gerados).` })),
+      card('Crescimento orgânico', pill('novos usuários por dia', 'muted'), bars((m.growth || []).map((x) => ({ day: x.day, n: x.newUsers })), { label: 'Novos usuários por dia' }),
+        h('p', { class: 'pxl-m-note', text: `Novos usuários: ${u.new || 0} · por PX LINK: ${u.viaPxLink || 0} · outra origem: ${u.otherOrigin || 0}. A origem é registrada sozinha; ninguém precisa responder nada.` })),
+      card('Principais finalidades', pill('Como podemos ajudar você?', 'muted'), purposes.length ? h('div', { class: 'pxl-m-bars' }, purposes.sort((a, b) => (cellN(b[1]) || 0) - (cellN(a[1]) || 0)).map(([k, v]) => row(PURPOSE_LBL[k] || k, v, pmax))) : h('p', { class: 'small muted', text: 'Sem respostas ainda.' }),
+        h('div', { class: 'st-sub', text: 'Interesse recomendado' }), h('div', { class: 'pxl-m-bars' }, row('PX ONE · Finanças pessoais', rc.px_one, rmax), row('PX PRO · Gestão de negócios', rc.px_pro, rmax), row('PX ONE e PX PRO', rc.both, rmax)),
+        h('p', { class: 'pxl-m-note', text: `Contagens abaixo de ${m.minCell} aparecem como "<${m.minCell}" para proteger a privacidade (LGPD: minimização).` })),
+      card('Como ler estes números', null, h('ul', { class: 'small muted' }, (m.notes || []).map((n) => h('li', { text: n })), h('li', { text: 'Sem e-mails, nomes, identificadores de acordo, valores ou comprovantes. A futura IA administrativa da HINGABEXIT lê só este resumo.' }))));
+  }
+
   /* ---------- API para o app ---------- */
-  const VIEWS = { visao: vVisao, acessos: vAcessos, convites: vConvites, alertas: vAlertas, auditoria: vAuditoria, estudio: vEstudio, aura: () => (root.PactoAura ? root.PactoAura.view() : U.empty('shield', 'Recurso indisponível', '')) };
+  const VIEWS = { visao: vVisao, acessos: vAcessos, convites: vConvites, pxlink: vPxLink, alertas: vAlertas, auditoria: vAuditoria, estudio: vEstudio, aura: () => (root.PactoAura ? root.PactoAura.view() : U.empty('shield', 'Recurso indisponível', '')) };
   // paleta da build (só homologação) já no primeiro desenho, inclusive no login; chamada aqui, depois de todas as declarações
   // (curMode/watchMode são const: chamar antes delas dá "Cannot access before initialization").
   try { applyBuildDefault(); } catch (e) { /* nunca derruba o app: sem a paleta, fica o visual 8.2 */ }

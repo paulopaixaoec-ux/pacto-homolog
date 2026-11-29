@@ -71,7 +71,7 @@ Regras seguidas: só o projeto `pacto-homolog-br` foi alterado. Nex Benefits (`n
 
 ## 3. Autenticação
 
-**Senha e sessão.** Senhas com bcrypt no Supabase Auth, e-mail confirmado obrigatório para movimentar acordos, renovação segura do token e bloqueio de tela por inatividade. A função confere a assinatura do JWT com o Auth (`getUser`) e exige `sub` igual ao usuário. Nova regra no app: mínimo de 10 caracteres com letras e números. No servidor ela entra pelo painel (seção 6).
+**Senha e sessão.** Senhas com bcrypt no Supabase Auth, e-mail confirmado obrigatório para movimentar acordos, renovação segura do token e bloqueio de tela por inatividade. A função confere a assinatura do JWT com o Auth (`getUser`) e exige `sub` igual ao usuário. Nova regra no app: mínimo de 12 caracteres com letras e números. No servidor ela entra pelo painel (seção 6).
 
 **MFA (TOTP) com step-up AAL2.** O controle fica no **servidor**:
 - Exigem código do app autenticador com no máximo **15 min**: aceitar proposta, renegociação, unificação, antecipação/desconto e adiamento, e aprovar comprovante.

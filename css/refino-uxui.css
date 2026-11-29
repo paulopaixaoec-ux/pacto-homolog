@@ -1,0 +1,119 @@
+/* PACTOX · refino UX/UI (prévia uxui-refino). Só CSS, só aparência: nenhum nome técnico, API, chave de armazenamento ou regra de segurança muda.
+   Carregado por último para não competir com as frentes em andamento (cartão da proposta, PX LINK, senhas, Voltar).
+   BLOCO 1 · Componentes que seguem a paleta. O app guarda tons "petróleo/lima" legados (--petrol-*, --lime*) e vários degradês com verde fixo; quando o
+   runtime (js/hingabexit.js) põe data-hb-palette, os tokens oficiais (--action, --brand-petrol, --brand-lime) mudam, mas esses componentes ficavam verdes.
+   Aqui eles passam a derivar dos tokens oficiais. A Jade segue EXATAMENTE como está (aprovada): nada neste bloco vale para ela. Sem paletas novas. */
+html[data-hb-palette]:not([data-hb-palette="jade"]) {
+  --petrol-950: color-mix(in srgb, var(--action) 26%, #000);
+  --petrol-900: color-mix(in srgb, var(--action) 38%, #000);
+  --petrol-800: color-mix(in srgb, var(--action) 52%, #000);
+  --petrol-700: color-mix(in srgb, var(--action) 68%, #000);
+  --petrol-600: var(--action);
+  --petrol-500: color-mix(in srgb, var(--action) 80%, #fff);
+  --petrol-300: color-mix(in srgb, var(--action) 38%, #fff);
+  --lime: var(--brand-lime);
+  --lime-strong: color-mix(in srgb, var(--brand-lime) 62%, var(--action));
+  --lime-ink: var(--accent-ink);
+  --px-tint: color-mix(in srgb, var(--action) 14%, transparent);
+  --px-tint-2: color-mix(in srgb, var(--brand-lime) 40%, transparent);
+  --px-glow: color-mix(in srgb, var(--brand-lime) 34%, transparent);
+  --px-deep-1: color-mix(in srgb, var(--action) 86%, #000);
+  --px-deep-2: color-mix(in srgb, var(--action) 40%, #000);
+}
+/* no escuro os tons de realce precisam ficar claros (texto/ícone sobre fundo escuro) */
+html[data-hb-palette]:not([data-hb-palette="jade"])[data-hb-mode="dark"] {
+  --petrol-600: color-mix(in srgb, var(--brand-petrol) 72%, var(--action));
+  --petrol-500: var(--brand-petrol);
+  --petrol-300: color-mix(in srgb, var(--brand-petrol) 70%, #fff);
+  --px-tint: color-mix(in srgb, var(--brand-petrol) 18%, transparent);
+}
+/* superfícies de destaque (cartão de boas-vindas, assistente, tela de entrada, abertura) */
+html[data-hb-palette]:not([data-hb-palette="jade"]) .hero {
+  background: radial-gradient(120% 120% at 100% 0%, var(--px-glow), transparent 45%), linear-gradient(150deg, color-mix(in srgb, var(--px-deep-1) 92%, transparent), color-mix(in srgb, var(--px-deep-2) 95%, transparent));
+  box-shadow: 0 30px 60px -30px color-mix(in srgb, var(--px-deep-2) 80%, transparent), inset 0 1px 0 rgba(255,255,255,.18);
+}
+html[data-hb-palette]:not([data-hb-palette="jade"]) .auth-brand {
+  background: radial-gradient(120% 90% at 0% 0%, var(--px-glow), transparent 50%), radial-gradient(90% 80% at 100% 100%, color-mix(in srgb, var(--brand-lime) 10%, transparent), transparent 50%), linear-gradient(155deg, color-mix(in srgb, var(--px-deep-1) 94%, transparent), color-mix(in srgb, var(--px-deep-2) 95%, transparent));
+}
+html[data-hb-palette]:not([data-hb-palette="jade"]) .auth {
+  background: radial-gradient(90vmax 60vmax at 8% -8%, var(--px-glow), transparent 58%), radial-gradient(70vmax 50vmax at 108% 12%, color-mix(in srgb, var(--brand-lime) 16%, transparent), transparent 55%), radial-gradient(80vmax 56vmax at 70% 118%, color-mix(in srgb, var(--action) 45%, transparent), transparent 55%), linear-gradient(165deg, var(--px-deep-1) 0%, color-mix(in srgb, var(--action) 62%, #000) 48%, var(--px-deep-2) 100%);
+}
+html[data-hb-palette]:not([data-hb-palette="jade"]) #splash {
+  background: radial-gradient(90% 60% at 85% 0%, var(--px-glow), transparent 60%), radial-gradient(80% 60% at 0% 100%, color-mix(in srgb, var(--brand-lime) 14%, transparent), transparent 60%), linear-gradient(160deg, var(--px-deep-1), color-mix(in srgb, var(--action) 62%, #000) 50%, var(--px-deep-2));
+}
+html[data-hb-palette]:not([data-hb-palette="jade"]) .lockscreen { background: radial-gradient(80% 60% at 90% 0%, var(--px-glow), transparent 56%), color-mix(in srgb, var(--px-deep-2) 40%, transparent); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .brand-mini { background: linear-gradient(150deg, color-mix(in srgb, var(--action) 80%, #fff), var(--action) 55%, var(--px-deep-2)); box-shadow: 0 8px 18px -8px color-mix(in srgb, var(--action) 70%, transparent), inset 0 1px 0 rgba(255,255,255,.22); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-exp[data-ctx='pessoal'] .px-exp-ico,
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-ctx-ico { background: linear-gradient(150deg, color-mix(in srgb, var(--action) 80%, #fff), var(--px-deep-1)); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-hero.pessoal { background: linear-gradient(150deg, color-mix(in srgb, var(--action) 88%, #000), var(--px-deep-2) 70%); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-hero { background: linear-gradient(150deg, color-mix(in srgb, var(--action) 88%, #000), var(--px-deep-2) 75%); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-area.on { background: linear-gradient(150deg, color-mix(in srgb, var(--action) 88%, #000), var(--px-deep-2) 80%); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-hero-top small, html[data-hb-palette]:not([data-hb-palette="jade"]) .px-area.on small { color: color-mix(in srgb, #fff 78%, var(--action)); }
+/* avatares: o degradê verde era gravado por pessoa; aqui vira o tom da paleta (iniciais continuam diferenciando) */
+html[data-hb-palette]:not([data-hb-palette="jade"]) .avatar:not(:has(img)) { background: linear-gradient(135deg, color-mix(in srgb, var(--action) 88%, #fff), color-mix(in srgb, var(--action) 62%, #000)) !important; }
+/* peças pequenas com tinta verde fixa */
+html[data-hb-palette]:not([data-hb-palette="jade"]) .ag-ico,
+html[data-hb-palette]:not([data-hb-palette="jade"]) .empty-ico { background: linear-gradient(150deg, var(--px-tint), var(--px-tint-2)); box-shadow: inset 0 0 0 1px var(--px-tint); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .role-tag { background: var(--px-tint); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .role-tag.buyer { background: var(--px-tint-2); color: var(--ink-2); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-tl-ico { background: var(--px-tint); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-tool-ico { background: var(--px-tint-2); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-ctx-item.on { background: var(--px-tint-2); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-day.today { background: var(--px-tint); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-ctx-dot.pessoal { box-shadow: 0 0 0 3px var(--px-tint); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .px-ctx-dot.empresas { box-shadow: 0 0 0 3px var(--px-tint-2); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .cl-cat.rec { background: var(--px-tint-2); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .assist-orb { background: radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--brand-lime) 40%, #fff), var(--brand-lime) 55%, var(--lime-strong)); box-shadow: 0 10px 30px -10px var(--px-glow), inset 0 1px 0 rgba(255,255,255,.8); }
+html[data-hb-palette]:not([data-hb-palette="jade"]) .input:focus, html[data-hb-palette]:not([data-hb-palette="jade"]) .field input:focus, html[data-hb-palette]:not([data-hb-palette="jade"]) .field select:focus, html[data-hb-palette]:not([data-hb-palette="jade"]) .field textarea:focus { box-shadow: 0 0 0 4px color-mix(in srgb, var(--action) 20%, transparent); }
+/* anel de foco por teclado (ficava verde fixo) */
+html[data-hb-palette]:not([data-hb-palette="jade"]) .auth-panel .field input:not([type=checkbox]):not([type=range]):not([type=file]):focus-visible,
+html[data-hb-palette]:not([data-hb-palette="jade"]) .auth-panel .field select:focus-visible,
+html[data-hb-palette]:not([data-hb-palette="jade"]) .auth-panel .field textarea:focus-visible,
+html[data-hb-palette]:not([data-hb-palette="jade"]) .lock-card .input:focus-visible,
+html[data-hb-palette]:not([data-hb-palette="jade"]) .lock-card input:not([type=checkbox]):not([type=range]):not([type=file]):focus-visible { outline-color: var(--action); border-color: var(--action); }
+
+/* BLOCO 2 · Campos do PX PRO (Agendar visita, Orçamento, Nome do negócio): o JS pôs a classe .field no próprio <input>/<select>,
+   e as regras de campo só valem para ".field input". Resultado: caixas nativas, largura diferente em cada uma, seletor vazando do cartão.
+   Aqui o campo recebe o mesmo desenho dos demais, sem tocar no JS. */
+input.field, select.field, textarea.field {
+  display: block; width: 100%; max-width: 100%; box-sizing: border-box; min-height: 46px; margin: 6px 0 0; padding: 11px 14px; border-radius: 14px;
+  border: 1px solid var(--line-2); background: var(--glass-2); color: var(--ink); font: inherit; font-weight: 500; outline: none; transition: border-color .2s, box-shadow .2s;
+}
+input.field:focus, select.field:focus, textarea.field:focus { border-color: var(--petrol-500); box-shadow: 0 0 0 4px color-mix(in srgb, var(--petrol-500) 22%, transparent); }
+label:has(> input.field), label:has(> select.field), label:has(> textarea.field) { display: grid; gap: 0; min-width: 0; margin-bottom: 12px; font-size: 12.5px; font-weight: 700; color: var(--ink-2); }
+/* seletores: altura fixa de 40px + preenchimento de 11px cortava o texto no iPhone (ex.: filtros de Projeções) */
+.field select, select.field { height: auto; min-height: 46px; line-height: 1.3; }
+
+/* BLOCO 3 · Legibilidade e toque */
+/* barra de abas translúcida demais: o conteúdo rolava por baixo e atravessava os rótulos */
+html .tabbar.glass { background: linear-gradient(145deg, color-mix(in srgb, var(--paper) 92%, transparent), color-mix(in srgb, var(--paper) 82%, transparent)); }
+.tab { font-size: 11px; }
+.role-tag { font-size: 11px; }
+@media (max-width: 640px) {
+  /* alvos de toque abaixo de 40 px (HIG recomenda 44): Abrir, Ver acordo, filtros, links dentro de listas */
+  .btn.sm, .chip { min-height: 40px; height: auto; }
+  .link-btn { min-height: 36px; }
+}
+
+/* BLOCO 4 · Clientes (PX ONE): o cartão media 488 px num iPhone de 390 (a coluna "Em aberto / valor" e as etiquetas saíam da tela, sem rolagem).
+   Causa: item de grade (.stack) com largura mínima automática + nome em uma linha só. Só limita a largura; nada é escondido. */
+.stack > .cl-card { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.cl-card .row { min-width: 0; flex-wrap: wrap; }
+.cl-card .cl-name { min-width: 0; max-width: 100%; }
+
+/* BLOCO 5 · Botão principal em verde-limão fixo. As regras de assinatura.css só valem com data-hb-palette. Quando o tema vem por outro caminho
+   (tema salvo do fundador com paleta legada, tema de empresa, tema especial) os tokens (--action...) mudam, mas data-hb-palette não existe e o botão
+   principal, o botão flutuante, o "Próximo" do tour, o filtro marcado e as bolinhas de aviso voltavam ao verde-limão original.
+   Aqui o mesmo desenho segue --action sempre que houver um token de ação aplicado. Sem tema aplicado (padrão 8.2 / ?tema=original) nada muda. */
+html:not([data-hb-palette])[style*="--action"] .btn.lime,
+html:not([data-hb-palette])[style*="--action"] .tour-next,
+html:not([data-hb-palette])[style*="--action"] .fab {
+  background: linear-gradient(160deg, color-mix(in srgb, var(--action) 88%, #fff), var(--action)); color: var(--action-ink, #fff);
+  box-shadow: 0 10px 22px -12px color-mix(in srgb, var(--action) 80%, transparent), inset 0 1px 0 rgba(255,255,255,.28);
+}
+html:not([data-hb-palette])[style*="--action"] .chip[aria-pressed='true'] { background: color-mix(in srgb, var(--action) 88%, #000); color: var(--action-ink, #fff); }
+html:not([data-hb-palette])[style*="--action"][data-theme='dark'] .chip[aria-pressed='true'] { background: var(--action); color: var(--action-ink, #fff); }
+html:not([data-hb-palette])[style*="--action"] .tab .dot,
+html:not([data-hb-palette])[style*="--action"] .app.collapsed .nav-item .ndot,
+html:not([data-hb-palette])[style*="--action"] .tour-dots i.done,
+html:not([data-hb-palette])[style*="--action"] .tour-dots i.on { background: var(--action); }

@@ -4,9 +4,9 @@
    - autenticação real pelo Supabase Auth (cadastro com confirmação de e-mail, login, recuperação, sessão);
    - sincronização entre aparelhos por Realtime (com verificação periódica de reserva). */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./core.js'), require('./api.js'));
-  else root.PactoRemote = factory(root.PactoCore, root.PactoAPI);
-})(typeof self !== 'undefined' ? self : this, function (C, API) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./core.js'), require('./api.js'), require('./pwned.js'));
+  else root.PactoRemote = factory(root.PactoCore, root.PactoAPI, root.PactoPwned);
+})(typeof self !== 'undefined' ? self : this, function (C, API, PWNED) {
   'use strict';
   const { PactoError } = API;
   // t104u: resiliência (erros amigáveis, log protegido, repetição, chamadas únicas) — módulo próprio, sem rede
@@ -14,7 +14,7 @@
   const WHATLBL = { perfil: 'dados', contatos: 'contatos', acordos: 'acordos', 'unificações': 'acordos', 'histórico': 'dados', 'notificações': 'notificações', 'saída': 'dados' };
   const SAFE_PX = new Set(['contacts.list', 'contacts.fields', 'contacts.setFields', 'appointments.list', 'quotes.list']); // leituras e gravações idempotentes: podem repetir sozinhas
   const SAFE_WS = new Set(['ws.list', 'ws.agreements']);
-  const WRITE = ['claim', 'updateProfile', 'createAgreement', 'propose', 'respond', 'addNote', 'reportPayment', 'reviewPayment', 'proposeEarly', 'respondEarly', 'reportEarly', 'reviewEarly', 'proposeConsolidation', 'respondConsolidation', 'runReminders', 'muteAgreement', 'proposeDelay', 'respondDelay', 'markRead', 'findUserByEmail', 'auditLog', 'verifyLog'];
+  const WRITE = ['claim', 'updateProfile', 'createAgreement', 'propose', 'respond', 'addNote', 'reportPayment', 'reviewPayment', 'proposeEarly', 'respondEarly', 'reportEarly', 'reviewEarly', 'proposeConsolidation', 'respondConsolidation', 'runReminders', 'muteAgreement', 'proposeDelay', 'respondDelay', 'markRead', 'findUserByEmail', 'auditLog', 'verifyLog', 'cancelProposal', 'editProposal', 'resendInvite'];
   const READ = ['me', 'contacts', 'listAgreements', 'getAgreement', 'listConsolidations', 'assistantStatus', 'listOutbox', 'calendar', 'clients', 'clientDetail', 'dashboards', 'listNotifications', 'feed', 'projections'];
 
   /** Monta o estado que o motor de regras entende a partir das linhas visíveis (RLS). */
@@ -63,7 +63,7 @@
     };
   }
 
-  function createRemoteAPI({ supabase: sb, functionsUrl, anonKey, clock = { now: () => new Date() }, redirectTo, functionsRegion, lockStore: lockStoreOpt, proofClient, resilience = {} }) {
+  function createRemoteAPI({ supabase: sb, functionsUrl, anonKey, clock = { now: () => new Date() }, redirectTo, functionsRegion, lockStore: lockStoreOpt, proofClient, pwned: pwnedOpt, pwnedOptions, resilience = {} }) {
     const R_DELAYS = resilience.delays || [700, 2000, 5000], R_SLEEP = resilience.sleep || undefined, RESUME_MS = resilience.resumeDebounceMs ?? 250;
     const logd = (kind, e, ctx) => { try { if (RES) RES.log.add(kind, e, ctx); } catch {} };
     const withRetry = (fn, opts = {}) => (RES ? RES.retry(fn, { tries: 3, delays: R_DELAYS, sleep: R_SLEEP, waitForOnline: false, ...opts }) : fn());
@@ -83,6 +83,11 @@
     const err = (e) => (e instanceof PactoError ? e : new PactoError(e && e.code || 'NETWORK', (e && e.message) || 'Falha de conexão.'));
     const authErr = (e) => {
       const m = String((e && e.message) || '');
+      const ec = String((e && (e.code || e.error_code)) || '');
+      // proteções de troca de senha do Supabase ("Secure password change" e "Require current password when updating")
+      if (ec === 'reauthentication_needed' || /requires reauthentication/i.test(m)) return new PactoError('REAUTH_NEEDED', 'Por segurança, confirme sua identidade: digite a senha atual e tente de novo. Se continuar, saia, entre de novo e repita.');
+      if (ec === 'current_password_required' || /current password required/i.test(m) && ec !== 'current_password_mismatch') return new PactoError('CURRENT_REQUIRED', 'Digite a senha atual para trocar a senha.');
+      if (ec === 'current_password_mismatch' || ec === 'current_password_invalid') return new PactoError('BAD_CREDENTIALS', 'Senha atual incorreta.');
       if (/Invalid login credentials/i.test(m)) return new PactoError('BAD_CREDENTIALS', 'E-mail ou senha incorretos.');
       if (/Email not confirmed/i.test(m)) return new PactoError('UNVERIFIED', 'Confirme seu e-mail pelo link que enviamos antes de entrar.');
       if (/already registered|already been registered/i.test(m)) return new PactoError('CONFLICT', 'Já existe uma conta com este e-mail.');
@@ -92,9 +97,26 @@
       if (/different from the old password|same_password/i.test(m) || (e && e.code === 'same_password')) return new PactoError('SAME_PASSWORD', 'A nova senha precisa ser diferente da senha atual.');
       if (/AAL2|aal2|insufficient_aal/i.test(m) || (e && e.code === 'insufficient_aal')) return new PactoError('MFA_REQUIRED', 'Confirme com o código do app autenticador para continuar.');
       if (/expired|invalid/i.test(m) && /token|otp|link/i.test(m)) return new PactoError('LINK_INVALID', 'Este link expirou, já foi usado ou não é válido.');
-      if (/Password should|weak/i.test(m) || (e && (e.code === 'weak_password' || e.error_code === 'weak_password'))) return new PactoError('WEAK_PASSWORD', 'Senha fraca: use ao menos 10 caracteres com letras e números.');
+      if (/Password should|weak/i.test(m) || (e && (e.code === 'weak_password' || e.error_code === 'weak_password'))) return new PactoError('WEAK_PASSWORD', 'Senha fraca: use ao menos 12 caracteres com letras e números.');
       return new PactoError('AUTH', m || 'Não foi possível concluir. Tente de novo.');
     };
+
+    /* ---------- senha vazada (Pwned Passwords k-anonymity + lista local) e eventos de segurança ---------- */
+    const pwnedLib = pwnedOpt === undefined ? PWNED : pwnedOpt; // pwned:false desliga (testes); padrão: módulo js/pwned.js
+    /** Registra no servidor SÓ o tipo do evento e o contexto (data e conta vêm do servidor). Nunca senha, hash, token ou texto livre. Melhor esforço: não atrasa nem derruba o fluxo. */
+    async function reportAuthEvent(code, ctx) {
+      try { await Promise.race([invoke('authEvent', [{ code, ctx }], { noStepUp: true }), new Promise((r) => setTimeout(r, 2500))]); } catch { /* sem sessão ou sem rede: ignora */ }
+    }
+    /** Recusa senha vazada. Consulta falha/lenta → lista local; se só a local valeu, registra o evento "consulta indisponível" (sem dados da senha). */
+    async function pwnedGuard(password, ctx, { report = true } = {}) {
+      if (!pwnedLib || !pwnedLib.check) return;
+      let r; try { r = await pwnedLib.check(password, pwnedOptions || {}); } catch { r = { status: 'ok', degraded: true }; }
+      if (r.status === 'compromised') {
+        if (report) await reportAuthEvent('PWNED_PASSWORD', ctx);
+        throw new PactoError('PWNED_PASSWORD', 'Essa senha já apareceu em vazamentos de dados conhecidos e não é segura. Escolha outra, exclusiva para o PACTOX.');
+      }
+      if (r.degraded && report) reportAuthEvent('PWNED_CHECK_DEGRADED', ctx);
+    }
 
     const cap = (t) => (t ? { captchaToken: String(t) } : {}); // CAPTCHA (Turnstile/hCaptcha) só quando a tela tiver um token
 
@@ -437,6 +459,7 @@
         if (!C.isEmail(email)) throw new PactoError('VALIDATION', 'E-mail inválido.');
         if (name.length < 2) throw new PactoError('VALIDATION', 'Informe seu nome de exibição.');
         const probs = C.passwordProblems(password); if (probs.length) throw new PactoError('WEAK_PASSWORD', 'Senha fraca: ' + probs.join(', ') + '.');
+        await pwnedGuard(password, 'signup', { report: false }); // sem sessão ainda: não há conta para o evento
         const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name }, emailRedirectTo: redirectTo, ...cap(captchaToken) } });
         if (error) throw authErr(error);
         if (data.session) { try { await serverUnlock(null); } catch {} return { token: await startLocal(data.session), user: null, pending: false }; }
@@ -454,7 +477,8 @@
         try { await serverUnlock(null); } catch {} // entrar com senha desbloqueia ESTA sessão no servidor (antes de ler dados ou abrir o Realtime)
         const token = await startLocal(data.session);
         try { await invoke('claim', []); } catch {}
-        return { token, user: null };
+        // senha criada antes da regra de 12 caracteres: o Supabase deixa entrar e avisa (weakPassword); a tela só sugere trocar
+        return { token, user: null, ...(data && data.weakPassword ? { weakPassword: true } : {}) };
       },
       async logout() { stopLocal(); try { await sb.auth.signOut({ scope: 'local' }); } catch {} return true; },
       async lock() { if (LT) applyLock(true); return true; },
@@ -497,7 +521,19 @@
       /** estado do bloqueio no servidor (para a tela e os testes) */
       async lockStatus() { return serverStatus(); },
       async sessionInfo(token) { const s = await local(); return s.api.sessionInfo(LT); },
-      async listSessions() { await requireSession(); return [{ current: true, createdAt: lastSeen, lastSeen, ua: (typeof navigator !== 'undefined' ? navigator.userAgent : '').slice(0, 80) }]; },
+      /** Sessões ativas da conta: user-agent e horários que o Supabase Auth JÁ guarda (leitura pela pacto-api `authSessions`; sem IP, sem ids, nada novo gravado).
+          Se a função ainda não tiver o método (ou falhar), mostra só ESTE dispositivo (user-agent do próprio navegador). */
+      async listSessions() {
+        await requireSession();
+        const here = { current: true, createdAt: lastSeen, lastSeen, ua: (typeof navigator !== 'undefined' ? navigator.userAgent : '').slice(0, 300) };
+        try {
+          const r = await invoke('authSessions', [], { noStepUp: true });
+          const list = r && Array.isArray(r.sessions) ? r.sessions.filter((x) => x && typeof x === 'object').map((x) => ({ current: !!x.current, createdAt: Number(x.createdAt) || null, lastSeen: Number(x.lastSeen) || null, ua: String(x.ua || '').slice(0, 300) })) : [];
+          if (!list.length) return [here];
+          if (!list.some((x) => x.current)) return [{ ...here, ua: here.ua }, ...list];
+          return list.map((x) => (x.current ? { ...x, lastSeen: Math.max(x.lastSeen || 0, lastSeen), ua: here.ua || x.ua } : x));
+        } catch { return [here]; }
+      },
       async revokeOtherSessions() { const { error } = await sb.auth.signOut({ scope: 'others' }); if (error) throw authErr(error); return true; },
       async verifyEmail() { return true; },
       async resendVerification() { const s = await requireSession(); const { error } = await sb.auth.resend({ type: 'signup', email: s.user.email, options: { emailRedirectTo: redirectTo } }); if (error) throw authErr(error); return true; },
@@ -508,13 +544,24 @@
         if (!C.isEmail(email)) throw new PactoError('VALIDATION', 'Digite um e-mail válido.');
         const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: recoveryUrl, ...cap(captchaToken) });
         if (error) {
-          // limite por pessoa (60 s entre pedidos): só existe para contas reais; tratado como “enviado” para não revelar se o e-mail existe (a tela já impõe 60 s de espera)
-          if (/only request this after/i.test(String(error.message))) return true;
+          // limite por pessoa do Supabase ("só depois de N s"): só existe para contas reais, então vira a MESMA resposta neutra ("se existir uma conta…").
+          // O e-mail anterior (de menos de N s atrás) continua sendo o mais recente e válido; a tela só passa a esperar N s a mais, se for o caso.
+          const ra = /only request this after (\d+) second/i.exec(String(error.message));
+          if (ra || /only request this after/i.test(String(error.message))) return { ok: true, retryAfter: ra ? Number(ra[1]) : 60 };
           const pe = authErr(error);
           // limite, CAPTCHA e rede aparecem para a pessoa; qualquer outra falha vira a mesma resposta genérica (não revela se o e-mail existe)
           if (['RATE_LIMIT', 'CAPTCHA', 'VALIDATION'].includes(pe.code) || (error.status === 0) || /fetch|network/i.test(String(error.message))) throw pe;
           if (typeof console !== 'undefined') console.warn('recuperação: ' + (error.code || error.status || 'erro'));
         }
+        return { ok: true, retryAfter: 0 };
+      },
+      /** Idioma dos e-mails do Supabase Auth: guarda só o código do idioma (pt-BR, en, es) em user_metadata.locale, lido pelos modelos de e-mail.
+          Não é dado sensível; não precisa de AAL2 (só e-mail e senha precisam). Sem sessão ou sem mudança, não faz nada. */
+      async syncEmailLocale(lang) {
+        const loc = { 'pt-BR': 'pt-BR', pt: 'pt-BR', en: 'en', es: 'es' }[String(lang || '')] || 'pt-BR';
+        const { data } = await sb.auth.getSession(); const u = data && data.session && data.session.user;
+        if (!u || (u.user_metadata && u.user_metadata.locale === loc)) return false;
+        const { error } = await sb.auth.updateUser({ data: { locale: loc } }); if (error) throw authErr(error);
         return true;
       },
       /** Situação da sessão aberta pelo link de recuperação (sem iniciar o app): e-mail e se falta o código do autenticador (AAL2). */
@@ -537,6 +584,8 @@
       /** Define a nova senha na sessão de recuperação. Com TOTP ativo, o Supabase só aceita em AAL2; depois encerra os outros aparelhos e esta sessão. */
       async resetPassword({ password }) {
         const probs = C.passwordProblems(password); if (probs.length) throw new PactoError('WEAK_PASSWORD', 'Senha fraca: ' + probs.join(', ') + '.');
+        await pwnedGuard(password, 'reset');
+        // recuperação por link: NÃO envia current_password (a sessão de recuperação é isenta no Supabase; quem esqueceu a senha não a tem)
         const { error } = await sb.auth.updateUser({ password }); if (error) throw authErr(error);
         try { await sb.auth.signOut({ scope: 'others' }); } catch {}
         try { await sb.auth.signOut({ scope: 'local' }); } catch {}
@@ -559,11 +608,15 @@
       async recoveryCancel() { stopLocal(); try { await sb.auth.signOut({ scope: 'local' }); } catch {} return true; },
       async changePassword(token, { current, next, captchaToken }) {
         const probs = C.passwordProblems(next); if (probs.length) throw new PactoError('WEAK_PASSWORD', 'Senha fraca: ' + probs.join(', ') + '.');
+        await pwnedGuard(next, 'change');
         const s = await requireSession();
+        // reautenticação: abre uma sessão NOVA (satisfaz "Secure password change", que só exige sessão com menos de 24 h)
         const re = await sb.auth.signInWithPassword({ email: s.user.email, password: String(current || ''), options: cap(captchaToken) });
-        if (re.error) throw new PactoError('BAD_CREDENTIALS', 'Senha atual incorreta.');
+        if (re.error) { await reportAuthEvent('PASSWORD_CHANGE_REFUSED', 'change'); throw new PactoError('BAD_CREDENTIALS', 'Senha atual incorreta.'); }
         try { await serverUnlock(null); } catch {} // a confirmação abre uma sessão nova: desbloqueia-a no servidor (autenticação recém-feita)
-        const { error } = await sb.auth.updateUser({ password: next }); if (error) throw authErr(error);
+        // "Require current password when updating": o Supabase confere current_password no servidor (mesmo que alguém pule a etapa acima)
+        const { error } = await sb.auth.updateUser({ password: next, current_password: String(current || '') });
+        if (error) { await reportAuthEvent('PASSWORD_CHANGE_REFUSED', 'change'); throw authErr(error); }
         try { await sb.auth.signOut({ scope: 'others' }); } catch {}
         return true;
       },
@@ -584,6 +637,21 @@
         return safe ? withRetry(() => invoke(method, [opts || {}])) : invoke(method, [opts || {}]);
       },
       async either(method, opts) { return invoke(method, [opts || {}]); },
+      /* NB-31/32 · PX LINK e onboarding: mesma porta da pacto-api, com o token da sessão (o servidor decide tudo; 404 quando a flag está desligada). */
+      async pxlink(method, opts) {
+        if (!/^(pxlink|onboarding)\.[a-zA-Z]+$/.test(String(method || '')) || method === 'pxlink.signup') throw new PactoError('BAD_METHOD', 'Operação não permitida.');
+        const r = await invoke(method, [opts || {}], { noStepUp: true });
+        if (!/\.(status|list|mine|get)$/.test(method)) dirty = true;   // resgatar convite/criar/revogar muda o que o servidor devolve nas leituras
+        return r;
+      },
+      /** Cadastro por convite: ÚNICA chamada anônima. Só autoriza o e-mail da contraparte no servidor e responde sempre igual; quem cria a conta é o Auth. Sem sessão, sem cookie. */
+      async pxlinkSignup(token, email) {
+        let res; try { res = await fetch(functionsUrl.replace(/\/$/, '') + '/pacto-api', { method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', headers: Object.assign({ 'Content-Type': 'application/json', apikey: anonKey }, functionsRegion ? { 'x-region': functionsRegion } : {}), body: JSON.stringify({ method: 'pxlink.signup', args: [{ token: String(token || ''), email: String(email || '') }] }) }); }
+        catch (e) { throw new PactoError('NETWORK', 'Sem conexão com o servidor. Verifique a internet e tente de novo.'); }
+        let body = null; try { body = await res.json(); } catch {}
+        if (!res.ok || !body || body.error) { const e = (body && body.error) || {}; const pe = new PactoError(e.code || 'SERVER', e.message || 'Não foi possível continuar agora.'); pe.httpStatus = res.status; throw pe; }
+        return body.result;
+      },
       async mfaStatus() {
         const { data, error } = await sb.auth.mfa.listFactors(); if (error) throw authErr(error);
         const lvl = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
@@ -603,7 +671,10 @@
         if (code.length !== 6) throw new PactoError('VALIDATION', 'Digite os 6 dígitos do app autenticador.');
         let id = factorId;
         if (!id) { const { data } = await sb.auth.mfa.listFactors(); const f = (data.totp || []).find((x) => x.status === 'verified'); if (!f) throw new PactoError('MFA_ENROLL_REQUIRED', 'Ative a verificação em duas etapas primeiro.'); id = f.id; }
-        const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: id, code });
+        let { error } = await sb.auth.mfa.challengeAndVerify({ factorId: id, code });
+        // o Supabase exige o mesmo IP no desafio e na verificação; se a rede trocou no meio (Wi-Fi ↔ dados, Retransmissão Privada do iCloud), tenta UMA vez de novo
+        if (error && /ip address(es)? mismatch|mfa_ip_address_mismatch/i.test(String(error.message) + ' ' + String(error.code || ''))) ({ error } = await sb.auth.mfa.challengeAndVerify({ factorId: id, code }));
+        if (error && /ip address(es)? mismatch|mfa_ip_address_mismatch/i.test(String(error.message) + ' ' + String(error.code || ''))) throw new PactoError('MFA_NETWORK', 'Sua conexão mudou durante a confirmação (por exemplo, Wi-Fi e dados móveis ou a Retransmissão Privada do iCloud). Toque em confirmar de novo; se repetir, use uma única rede.');
         if (error) throw (/invalid|expired/i.test(error.message) ? new PactoError('BAD_CODE', 'Código inválido ou expirado. Confira o relógio do celular e tente de novo.') : authErr(error));
         return true;
       },

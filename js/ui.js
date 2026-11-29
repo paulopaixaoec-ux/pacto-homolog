@@ -63,6 +63,7 @@
     zap: ['M13 2 3 14h9l-1 8 10-12h-9l1-8z'],
     msg: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'],
     eye: ['M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
+    eyeOff: ['M3 3l18 18', 'M10.6 5.1A10.9 10.9 0 0 1 12 5c7 0 11 7 11 7a18.6 18.6 0 0 1-3.1 4', 'M6.6 6.6C3.4 8.5 1 12 1 12s4 7 11 7a10.8 10.8 0 0 0 5.4-1.4', 'M9.9 9.9a3 3 0 0 0 4.2 4.2'],
     sidebar: ['M3 4h18v16H3z', 'M9 4v16'],
     swap: ['M16 3l4 4-4 4', 'M20 7H4', 'M8 21l-4-4 4-4', 'M4 17h16'],
     building: ['M4 21V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v17', 'M15 9h4a1 1 0 0 1 1 1v11', 'M2 21h20', 'M8 7h3', 'M8 11h3', 'M8 15h3'],
@@ -74,6 +75,7 @@
     box: ['M21 8 12 3 3 8v8l9 5 9-5z', 'M3 8l9 5 9-5', 'M12 13v8'],
     bike: ['M5.5 20a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z', 'M18.5 20a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z', 'M15 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2z', 'M12 17.5V14l-3-3 4-3 2 3h2'],
     laptop: ['M4 5h16v10H4z', 'M2 19h20'],
+    tablet: ['M5 3h14a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z', 'M11 18h2'],
     spark: ['M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z', 'M19 17l.8 2.2L22 20l-2.2.8L19 23l-.8-2.2L16 20l2.2-.8z'],
     download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3'],
     copy: ['M9 9h11v11H9z', 'M5 15H4V4h11v1'],
@@ -275,7 +277,15 @@
   function empty(iconName, title, text, action) {
     return h('div', { class: 'empty glass' }, h('div', { class: 'empty-ico' }, icon(iconName, 28)), h('h3', { text: title }), h('p', { text }), action || null);
   }
+  /** Voltar padrão (PACTOX · usabilidade-conta): o ÚNICO componente de "Voltar" das telas internas. Alvo de toque ≥ 44 px, ícone em círculo, rótulo visível;
+      segue a paleta pelos tokens (sem cor fixa). `label` padrão "Voltar"; `hint` opcional (ex.: nome da tela de origem) vira aria-label, nunca troca o rótulo. */
+  function backButton(onClick, { label = 'Voltar', hint = '', cls = '' } = {}) {
+    return h('button', { class: ['back-btn', cls].filter(Boolean).join(' '), type: 'button', 'data-repeat': '1', 'aria-label': hint ? `${label} para ${hint}` : label, on: { click: onClick } },
+      h('span', { class: 'back-ico', 'aria-hidden': 'true' }, icon('left', 18)), h('span', { class: 'back-txt', text: label }));
+  }
+  /** Linha do Voltar (mesma margem e altura em toda tela interna). */
+  function backRow(onClick, opts = {}) { return h('div', { class: ['back-row', opts.rowClass].filter(Boolean).join(' ') }, backButton(onClick, opts)); }
   function skeleton(n = 3) { return h('div', { class: 'skel-list' }, Array.from({ length: n }, () => h('div', { class: 'skel glass' }, h('i'), h('i'), h('i')))); }
 
-  root.UI = { h, s, append, icon, brandMark, catIcon, t, setLang, I18N, money, moneyShort, date, dateShort, dateTime, ago, pct, centsToInput, avatar, toast, sheet, closeSheet, pill, field, seg, toggle, progress, ring, empty, skeleton, get lang() { return LANG; } };
+  root.UI = { h, s, append, icon, brandMark, catIcon, t, setLang, I18N, money, moneyShort, date, dateShort, dateTime, ago, pct, centsToInput, avatar, toast, sheet, closeSheet, pill, field, seg, toggle, progress, ring, empty, skeleton, backButton, backRow, get lang() { return LANG; } };
 })(self);

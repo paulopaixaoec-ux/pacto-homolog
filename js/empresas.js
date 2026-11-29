@@ -78,7 +78,7 @@
       h('ul', null, bullets.map((b) => h('li', null, icon('check', 14), b))),
       extra || null,
       h('span', { class: 'px-exp-go' }, 'Entrar no ' + nome, icon('right', 16)));
-    return h('div', { class: 'px-welcome' }, ST.host.canBack && ST.host.canBack() ? h('div', { class: 'back-row px-welcome-back' }, h('button', { class: 'link-btn back-btn', type: 'button', 'data-repeat': '1', on: { click: () => ST.host.back() } }, icon('left', 16), 'Voltar')) : null, h('div', { class: 'px-welcome-in' },
+    return h('div', { class: 'px-welcome' }, ST.host.canBack && ST.host.canBack() ? U.backRow(() => ST.host.back(), { rowClass: 'px-welcome-back' }) : null, h('div', { class: 'px-welcome-in' },
       h('span', { class: 'logo px-logo with-tag', role: 'img', 'aria-label': 'PACTOX' }, brandMark(46), h('span', { class: 'logo-text' }, h('span', { class: 'logo-word', text: 'PACTOX' }), h('span', { class: 'logo-tag', text: 'O combinado tem valor.' }))),
       h('h1', { text: 'Como você quer usar o PACTOX?' }),
       h('p', { class: 'px-lead', text: 'É a mesma conta e o mesmo login. Você troca quando quiser, pelo seletor no topo.' }),

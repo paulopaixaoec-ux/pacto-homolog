@@ -38,7 +38,7 @@
   const today = () => api.today();
   const meId = () => S.me && S.me.id;
   const role = (a) => C.roleOf(a, meId());
-  const person = (id, a) => S.people[id] || { id, name: (a && a.buyerEmail) || 'Convidado', photo: '' };
+  const person = (id, a) => S.people[id] || { id, name: a && !a.buyerId ? invitedName(a) : 'Convidado', photo: '', invited: true };   // t111u: nunca mostra o e-mail do convidado
   const other = (a) => person(C.counterpartOf(a, meId()), a);
   const findAg = (id) => S.ags.find((a) => a.id === id);
   const cur = (a) => (a && a.currency) || 'BRL';
@@ -91,6 +91,7 @@
       S.people = Object.fromEntries(people.map((p) => [p.id, p]));
       if (!S.homeRole) S.homeRole = ags.some((a) => a.sellerId === me.id) && !ags.some((a) => a.buyerId === me.id) ? 'seller' : 'buyer';
       applyPrefs();
+      if (REMOTE && api.syncEmailLocale && S.localeSynced !== me.lang) { S.localeSynced = me.lang; api.syncEmailLocale(me.lang).catch(() => { S.localeSynced = null; }); } // idioma dos e-mails do Supabase Auth
       if (window.PactoEmpresas && window.PactoEmpresas.refresh) await window.PactoEmpresas.refresh();
       eitherAvail();
       bgFails = 0; bgToasted = false; clearTimeout(bgRetryT); bgRetryT = null;
@@ -109,6 +110,7 @@
     if (background && typingNow()) { deferRender = true; mfaProbe(); return; }
     render();
     mfaProbe();
+    if (PXL && PXL.tick) PXL.tick();   // NB-32: primeiro cadastro (personalização + apresentação) e convite recebido; vai ANTES do tour de dicas (que espera enquanto ela estiver ocupada)
     tourTick();
   }
   document.addEventListener('focusout', () => { if (deferRender) setTimeout(() => { if (deferRender && !typingNow()) { deferRender = false; render(); } }, 250); });
@@ -133,7 +135,7 @@
     BACKNAV.pop(cur);
     if (tgt === cur) go(fb); else go(tgt);
   }
-  function signOutLocal() { if (STUDIO && STUDIO.reset) STUDIO.reset(); if (window.PactoEmpresas && window.PactoEmpresas.reset) window.PactoEmpresas.reset(); lockDraft = null; S.token = null; S.me = null; S.mfaOn = undefined; S.forgotUntil = 0; sessionStorage.removeItem('pacto8:token'); hideLock(); closeSheet(true); render(); }
+  function signOutLocal() { if (PXL && PXL.resetSession) PXL.resetSession(); if (STUDIO && STUDIO.reset) STUDIO.reset(); if (window.PactoEmpresas && window.PactoEmpresas.reset) window.PactoEmpresas.reset(); lockDraft = null; S.token = null; S.me = null; S.mfaOn = undefined; S.forgotUntil = 0; sessionStorage.removeItem('pacto8:token'); hideLock(); closeSheet(true); render(); }
   function applyPrefs() {
     const me = S.me; if (!me) return;
     U.setLang(me.lang);
@@ -153,6 +155,7 @@
     if (a.status === 'settled') return ['Quitado', 'ok'];
     if (a.status === 'consolidated') return ['Unificado em novo acordo', ''];
     if (a.status === 'refused') return ['Proposta recusada', 'danger'];
+    if (a.status === 'cancelled') return ['Proposta cancelada', 'danger'];
     return [a.status, ''];
   }
   const INST = { pending: ['A vencer', ''], overdue: ['Atrasada', 'danger'], review: ['Em análise', 'info'], correction: ['Correção solicitada', 'warn'], partial: ['Pagamento parcial', 'warn'], paid: ['Quitada', 'ok'], replaced: ['Substituída na renegociação', ''], consolidated: ['Levada à unificação', ''] };
@@ -173,6 +176,59 @@
     if (!tm) return 0;
     return tm.mode === 'recurring' ? tm.amountCents : C.calcPlan(tm).grandTotalCents;
   }
+  /* t111u · papéis no cartão: venda/compra → Vendedor/Comprador; recorrente ou empréstimo → Credor/Devedor. Convidado sem conta confirmada: "Comprador convidado". */
+  function roleNames(a) { return a && (a.billing === 'recurring' || /empr[eé]stimo|d[ií]vida/i.test(String(a.category || ''))) ? ['Credor', 'Devedor'] : ['Vendedor', 'Comprador']; }
+  function invitedName(a) { return roleNames(a)[1] + ' convidado'; }
+  /* gancho do PX LINK: hoje o convite é o link do app (a pessoa entra com o e-mail convidado); o PX LINK trocará por link com token/validade. */
+  /* t111u item 4 · convite SEM dados financeiros: a mensagem e a URL nunca levam título, valores, parcelas, nomes ou e-mails.
+     Integração PX LINK (branch px-link): quando window.PxLinkUI existir e o servidor liberar o convite (canInvite), os três canais
+     e o reenvio passam por PxLinkUI.share(a, 'whatsapp' | 'copy' | 'email' [, { forceNew: true }]) — link seguro individual com token.
+     Sem PX LINK, usa o endereço público do app como marcador neutro (sem identificador do acordo) e a mesma mensagem institucional. */
+  const INVITE_SUBJECT = 'PACTOX | O combinado tem valor.';
+  const pxl = () => window.PxLinkUI || null;
+  const pxlOn = (a) => { const P = pxl(); try { return !!(P && P.share && P.canInvite && P.canInvite(a, meId())); } catch { return false; } };
+  function inviteUrl(a) { return location.origin + location.pathname; }   // marcador neutro até o PX LINK: só a base do app, sem query, sem fragmento, sem id
+  function inviteText(a) {
+    const link = inviteUrl(a);
+    if (window.PxLink && window.PxLink.inviteMessage) return window.PxLink.inviteMessage(link);
+    return ['PACTOX | O combinado tem valor.',
+      'Quero registrar nosso acordo pelo PACTOX, para que possamos acompanhar os pagamentos, prazos e condições com transparência e segurança.',
+      'Acesse meu convite para consultar a proposta:',
+      link,
+      'powered by HINGABEXIT'].join('\n');
+  }
+  async function copyInvite(a) {
+    if (pxlOn(a)) return pxl().share(a, 'copy');
+    try { await navigator.clipboard.writeText(inviteText(a)); toast('Convite copiado. Cole na conversa com a outra parte.'); } catch { toast('Não foi possível copiar. Use “Convidar pelo WhatsApp” ou “Enviar por e-mail”.', 'err'); }
+  }
+  function whatsappInvite(a) {
+    if (pxlOn(a)) return pxl().share(a, 'whatsapp');
+    const w = window.open('https://wa.me/?text=' + encodeURIComponent(inviteText(a)), '_blank', 'noopener'); if (!w) copyInvite(a);
+  }
+  function emailInvite(a) {
+    if (pxlOn(a)) return pxl().share(a, 'email');
+    location.href = 'mailto:?subject=' + encodeURIComponent(INVITE_SUBJECT) + '&body=' + encodeURIComponent(inviteText(a));
+  }
+  function openEditProposal(id) {
+    const a = findAg(id), pv = a && C.pendingVersion(a); if (!pv) return;
+    if (isRec(a)) return openRecurringChange(id, true, null, true);
+    proposalSheet(a, `Editar proposta · v${pv.no}`, { ...pv.terms }, a.billing === 'single' ? 'single' : 'create', `Salvar como versão ${pv.no + 1}`,
+      (terms, reason) => call(() => api.editProposal(S.token, id, { terms, reason: reason || 'Proposta editada', expectedVersion: pv.no }), `Proposta atualizada para a versão ${pv.no + 1}. A anterior fica no histórico e não pode mais ser aceita.`),
+      `Salvar cria a versão ${pv.no + 1}. A versão ${pv.no} fica no histórico e deixa de valer: qualquer aceite precisa ser da versão nova.`);
+  }
+  function openCancelProposal(id) {
+    const a = findAg(id); if (!a) return;
+    const pv = C.pendingVersion(a), no = pv ? pv.no : a.versions.length;
+    const reason = h('textarea', { maxlength: '300', placeholder: 'Motivo (opcional, visível para a outra parte)', 'aria-label': 'Motivo do cancelamento' });
+    sheet('Cancelar proposta', h('div', null,
+      h('div', { class: 'note warn' }, icon('alert', 18), h('span', null, h('b', null, 'O cancelamento é definitivo. '), 'A proposta deixa de poder ser aceita, os convites enviados param de valer na hora e nada é cobrado. O histórico fica guardado para as duas partes.')),
+      field('Motivo', reason),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn danger', on: { click: async () => { if (await call(() => api.cancelProposal(S.token, id, { expectedVersion: no, reason: reason.value }), 'Proposta cancelada. Os convites deixaram de valer.')) closeSheet(); } } }, icon('x', 18), 'Cancelar proposta'),
+        h('button', { class: 'btn ghost', on: { click: () => closeSheet() } }, 'Manter proposta'))));
+  }
+  async function resendInvite(a) { if (pxlOn(a)) return pxl().share(a, 'copy', { forceNew: true });   // PX LINK: revoga o link anterior e gera outro (o PxLinkUI avisa "Convite copiado")
+    const pv = C.pendingVersion(a); await call(() => api.resendInvite(S.token, a.id, { expectedVersion: pv ? pv.no : undefined }), a.buyerId || a.sellerId !== meId() ? 'Lembrete enviado à outra parte.' : 'Convite reenviado por e-mail.'); }
   function pendingActions() {
     const out = []; const me = meId(); const td = today();
     S.ags.forEach((a) => {
@@ -234,7 +290,7 @@
   /** Voltar em toda tela interna (fora das 5 abas): leva à tela de ORIGEM; sem origem, à tela "pai". Rascunhos (acordo, cadastro) ficam guardados. */
   function backRow(page) {
     if (RES.ROOT_PAGES.includes(page) || page === 'acordo' || (page === 'agenda' && EMP && EMP.active)) return null;
-    return h('div', { class: 'back-row' }, h('button', { class: 'link-btn back-btn', type: 'button', 'data-repeat': '1', on: { click: goBack } }, icon('left', 16), t('back')));
+    return U.backRow(goBack, { label: t('back') });
   }
   function placeTabPill(bar) {
     const a = bar.querySelector('.tab[aria-current=page]'), pillEl = bar.querySelector('.tab-pill');
@@ -306,7 +362,7 @@
   }
   function showLock() {
     if (S.locked) return; S.locked = true; scrubForLock();
-    const pw = h('input', { type: 'password', autocomplete: 'current-password', class: 'input', placeholder: 'Sua senha', 'aria-label': 'Senha' });
+    const [pw, pwLockWrap] = pwInput('lock-pw', 'current-password', { placeholder: 'Sua senha', cls: 'input', label: 'Senha' }); pw.required = false;
     const err = h('div', { class: 'err', role: 'alert' });
     const cap = captchaBox();
     const unlock = async () => { try { await api.unlock(S.token, pw.value, await cap.need()); cap.reset(); hideLock(); S.lastAct = Date.now(); if (S.bootLocked) { S.bootLocked = false; try { await api.claim(S.token); } catch {} } const keep = lockDraft; lockDraft = null; refresh().then(() => { if (keep && S.me && keep.uid === S.me.id && String(location.hash).startsWith('#/novo')) { S.wiz = keep.wiz; render(); toast('Seu rascunho foi mantido.'); } }); } catch (e) { if (['EXPIRED', 'UNAUTHENTICATED'].includes(e.code)) { hideLock(); try { await api.logout(S.token); } catch {} signOutLocal(); } cap.reset(); err.textContent = e.message; } };
@@ -314,7 +370,7 @@
     const demo = S.me && S.me.demo;
     const el = h('div', { class: 'lockscreen', id: 'lock', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Sessão bloqueada' },
       h('div', { class: 'lock-card glass-strong' }, S.me ? avatar(S.me, 72) : h('span', { class: 'ev-ico warn', style: { width: '72px', height: '72px' } }, icon('lock', 30)), h('h2', { style: { margin: '6px 0 0' }, text: 'Sessão bloqueada' }), h('p', { class: 'muted', style: { margin: 0 }, text: 'Por segurança, o PACTOX bloqueia após inatividade. Digite sua senha para continuar.' }),
-        h('div', { style: { width: '100%' } }, pw), cap.el, err, demo ? h('div', { class: 'small muted' }, 'Conta demo · senha: ', h('code', { text: Seed.DEMO_PASSWORD })) : null,
+        h('div', { style: { width: '100%' } }, pwLockWrap), cap.el, err, demo ? h('div', { class: 'small muted' }, 'Conta demo · senha: ', h('code', { text: Seed.DEMO_PASSWORD })) : null,
         h('button', { class: 'btn block', on: { click: unlock } }, icon('lock', 18), 'Desbloquear'), h('button', { class: 'link-btn', on: { click: () => { hideLock(); logout(); } } }, 'Sair e entrar com outra conta')));
     document.body.appendChild(el); setTimeout(() => pw.focus(), 50);
   }
@@ -483,6 +539,7 @@
   }
   function tourEligible() {
     if (!S.token || !S.me || S.rec || S.locked) return false;
+    if (PXL && PXL.busy && PXL.busy()) return false;   // a apresentação do PACTOX (NB-32) vai primeiro; o tour de dicas não disputa a tela
     if (document.querySelector('.lockscreen, .sheet-bg, #splash')) return false; // bloqueio, MFA, step-up, recuperação de MFA, folhas abertas
     if (route().page === 'novo') return false;
     if (REMOTE && typeof S.mfaOn !== 'boolean') return false; // espera o guia do 2FA (primeiro acesso) terminar
@@ -493,7 +550,7 @@
     TOUR.uid = uid; TOUR.status = 'loading';
     if (localStorage.getItem(tourKey(uid))) { TOUR.status = 'done'; return; }
     if (!REMOTE) { TOUR.status = 'pending'; return; }
-    try { const st = await api.tourStatus(); if (TOUR.uid !== uid) return; TOUR.status = st.done ? 'done' : 'pending'; if (st.done) localStorage.setItem(tourKey(uid), '1'); }
+    try { const st = await api.tourStatus(); if (TOUR.uid !== uid) return; if (localStorage.getItem(tourKey(uid))) { TOUR.status = 'done'; return; } /* a apresentação do PX LINK pode ter feito as boas-vindas enquanto isto carregava */ TOUR.status = st.done ? 'done' : 'pending'; if (st.done) localStorage.setItem(tourKey(uid), '1'); }
     catch { if (TOUR.uid === uid) TOUR.status = 'error'; } // sem resposta: não mostra (tenta de novo no próximo carregamento)
   }
   async function tourTick() {
@@ -581,7 +638,7 @@
     });
   }
   function tourReplay() { if (!S.me) return; TOUR.uid = meId(); go('#/inicio'); setTimeout(() => tourOpen(true), 80); }
-  setInterval(() => { tourTick(); }, 1500);
+  setInterval(() => { if (PXL && PXL.tick) PXL.tick(); tourTick(); }, 1500);
   ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) => addEventListener(ev, () => {
     S.lastAct = Date.now(); if (REMOTE && S.token && !S.locked && api.activity) api.activity();
     if (S.token && !S.locked && Date.now() - S.lastTouch > 45000) { S.lastTouch = Date.now(); api.touch(S.token).catch((e) => { if (e.code === 'LOCKED') showLock(); }); }
@@ -598,11 +655,42 @@
   if (REMOTE && api.onLock) api.onLock((ev) => { if (ev === 'locked') showLock(); else if (ev === 'unlocked' && S.locked) location.reload(); });
 
   /* ---------- autenticação ---------- */
-  function pwInput(id, ac) {
-    const inp = h('input', { id, type: 'password', autocomplete: ac, required: true, placeholder: '••••••••••' });
-    const b = h('button', { type: 'button', 'aria-label': 'Mostrar senha', on: { click: () => { const s = inp.type === 'password'; inp.type = s ? 'text' : 'password'; b.setAttribute('aria-label', s ? 'Ocultar senha' : 'Mostrar senha'); } } }, icon('eye', 18));
+  /* olho de mostrar/ocultar em TODOS os campos de senha: botão acessível (aria-label e aria-pressed em pt-BR), cor da paleta, 40 px de toque dentro do campo */
+  function pwInput(id, ac, opts = {}) {
+    const inp = h('input', { id, type: 'password', autocomplete: ac, required: true, placeholder: opts.placeholder != null ? opts.placeholder : '••••••••••', class: opts.cls || null, 'aria-label': opts.label || null, spellcheck: 'false', autocapitalize: 'off' });
+    const b = h('button', { type: 'button', class: 'pw-eye', 'aria-label': 'Mostrar senha', 'aria-pressed': 'false', title: 'Mostrar senha', 'aria-controls': id, on: { click: () => {
+      const show = inp.type === 'password'; inp.type = show ? 'text' : 'password';
+      const l = show ? 'Ocultar senha' : 'Mostrar senha'; b.setAttribute('aria-label', l); b.title = l; b.setAttribute('aria-pressed', String(show));
+      b.replaceChildren(icon(show ? 'eyeOff' : 'eye', 18)); inp.focus({ preventScroll: true });
+    } } }, icon('eye', 18));
     return [inp, h('div', { class: 'pw-wrap' }, inp, b)];
   }
+  /* ---------- recuperação de senha: UM e-mail por pedido, espera de 120 s com contador que sobrevive ao recarregar (js/recuperacao.js) ---------- */
+  const RESET = REMOTE && window.PactoReset ? window.PactoReset.create({ send: (e, t) => api.requestReset(e, t), storage: (() => { try { return window.localStorage; } catch { return null; } })() }) : null;
+  const fmtWait = (sec) => (window.PactoReset ? window.PactoReset.fmt(sec) : String(sec) + ' s');
+  /** liga um botão de envio ao contador: desabilitado durante o envio e a espera; o rótulo mostra o tempo; para sozinho quando sai da tela */
+  function resetCooldown(btn, label, info) {
+    const born = Date.now();
+    const tick = () => {
+      if (!btn.isConnected && Date.now() - born > 3000) { clearInterval(iv); return; }
+      const sec = RESET ? RESET.remaining() : 0, busyNow = RESET && RESET.busy;
+      btn.disabled = sec > 0 || busyNow; btn.setAttribute('aria-disabled', String(btn.disabled));
+      btn.replaceChildren(icon('mail', 16), busyNow ? 'Enviando…' : sec > 0 ? `${label} em ${fmtWait(sec)}` : label);
+      if (info) { const txt = sec > 0 ? `Você poderá pedir outro link em ${fmtWait(sec)}.` : 'Não chegou? Confira o spam ou peça um novo link.'; if (info.textContent !== txt) info.textContent = txt; }
+    };
+    const iv = setInterval(tick, 1000); tick(); return tick;
+  }
+  /** um pedido: CAPTCHA só se for de fato enviar; erros que importam aparecem; o resto é neutro */
+  async function sendReset(email, capObj, tick) {
+    if (!RESET) { await api.requestReset(email, await capObj.need()); return { sent: true }; }
+    if (RESET.remaining() > 0 || RESET.busy) { tick && tick(); return { sent: false, wait: RESET.remaining() }; }
+    const t = await capObj.need();
+    const p = RESET.request(email, t); tick && tick();
+    try { return await p; } finally { capObj.reset(); tick && tick(); }
+  }
+  const resetSentNote = (email) => h('div', { class: 'reset-sent', role: 'status' }, h('span', { class: 'reset-sent-ico', 'aria-hidden': 'true' }, icon('mail', 22)),
+    h('div', null, h('b', { text: 'Pedido recebido' }), h('p', { text: `Se houver uma conta PACTOX com ${email ? 'o e-mail ' + email : 'este e-mail'}, você vai receber um link para criar uma nova senha. Ele vale uma única vez e por tempo limitado.` }),
+      h('p', { class: 'reset-tip', text: 'Abra sempre o e-mail mais recente: cada novo pedido invalida os links anteriores.' })));
   async function mailboxView(email) {
     const box = h('div', { class: 'mailbox', 'aria-live': 'polite' });
     const msgs = await api.demoMailbox(email);
@@ -612,7 +700,7 @@
   /* build de homologação com cadastro fechado (PACTO_BUILD.signupClosed): sem a aba "Criar conta"; o bloqueio real é do Supabase Auth */
   const SIGNUP_CLOSED = !!(REMOTE && window.PACTO_BUILD && window.PACTO_BUILD.signupClosed);
   function authView() {
-    if (SIGNUP_CLOSED && S.authMode === 'signup') S.authMode = 'login';
+    if (SIGNUP_CLOSED && S.authMode === 'signup' && !(PXL && PXL.signupAllowed())) S.authMode = 'login';   // PX LINK: cadastro só depois de o servidor autorizar o e-mail do convite
     const mode = S.authMode;
     const err = h('div', { class: 'err', role: 'alert' });
     const email = h('input', { id: 'au-email', type: 'email', autocomplete: 'email', inputmode: 'email', required: true, placeholder: 'voce@exemplo.com', value: S.authEmail || '' });
@@ -626,17 +714,17 @@
     const onSubmit = async (e) => {
       e.preventDefault(); err.textContent = ''; busy(submit, true);
       try {
-        if (mode === 'login') { const r = await api.login({ email: email.value, password: pw.value, captchaToken: await cap.need() }); setToken(r.token); location.hash = '#/inicio'; await refresh(); if (S.me) toast('Bem-vindo(a), ' + S.me.name.split(' ')[0] + '!'); return; }
+        if (mode === 'login') { const r = await api.login({ email: email.value, password: pw.value, captchaToken: await cap.need() }); setToken(r.token); location.hash = '#/inicio'; await refresh(); if (S.me) toast('Bem-vindo(a), ' + S.me.name.split(' ')[0] + '!'); if (r && r.weakPassword) setTimeout(() => toast('Sua senha tem menos de 12 caracteres. Quando puder, troque-a em Perfil → Segurança.'), 2500); return; }
         if (mode === 'signup') {
           const r = await api.signup({ email: email.value, name: name.value, password: pw.value, captchaToken: await cap.need() });
           if (r.pending) { S.authEmail = r.email; S.authMode = 'sent'; render(); return; }
           setToken(r.token); location.hash = '#/inicio'; await refresh(); toast(REMOTE ? 'Conta criada.' : 'Conta criada. Confirme seu e-mail para movimentar acordos.'); return;
         }
-        if (mode === 'reset' && REMOTE) { await api.requestReset(email.value, await cap.need()); S.authEmail = email.value; S.authMode = 'resetSent'; render(); return; }
+        if (mode === 'reset' && REMOTE) { if (!C.isEmail(String(email.value || '').trim())) throw new Error('Digite um e-mail válido.'); await sendReset(email.value, cap); S.authEmail = email.value.trim(); S.authMode = 'resetSent'; render(); return; }
         if (mode === 'newpass') { await api.resetPassword({ password: pw.value }); S.recovery = false; S.authMode = 'login'; const r = await api.restore({ fresh: true }); if (r) { setToken(r.token); location.hash = '#/inicio'; await refresh(); } else render(); toast('Senha alterada. Outros aparelhos foram desconectados.'); return; }
         if (mode === 'reset') { await api.requestReset(email.value); S.authEmail = email.value; S.authMode = 'reset2'; render(); toast('Se o e-mail existir, enviamos um código.'); return; }
         if (mode === 'reset2') { await api.resetPassword({ email: email.value, code: code.value, password: pw.value }); S.authMode = 'login'; render(); toast('Senha alterada. Entre com a nova senha.'); return; }
-      } catch (ex) { err.textContent = ex.message; cap.reset(); } finally { busy(submit, false); }
+      } catch (ex) { err.textContent = ex.message; cap.reset(); } finally { busy(submit, false); if (mode === 'reset' && RESET && RESET.remaining() > 0) submit.disabled = true; }
     };
     const demo = h('div', { class: 'demo-box' }, h('div', { class: 'row between' }, h('b', null, 'Acesso rápido de teste'), pill('Demo', 'lime')),
       h('div', { class: 'small muted', style: { marginTop: '4px' } }, 'Contas fictícias com senha ', h('code', { text: Seed.DEMO_PASSWORD }), '. Abra outra aba para usar dois usuários ao mesmo tempo.'),
@@ -646,16 +734,21 @@
     if (mode === 'signup') fields.push(field('Nome de exibição', name));
     if (mode !== 'newpass') fields.push(field('E-mail', email));
     if (mode === 'reset2') fields.push(field('Código recebido', code));
-    if (mode !== 'reset') fields.push(h('div', { class: 'field' }, h('label', { for: 'au-pw', text: mode === 'reset2' ? 'Nova senha' : 'Senha' }), pwWrap, mode !== 'login' ? h('small', { class: 'hint', text: REMOTE ? 'Mínimo de 10 caracteres, com letras e números. Use uma senha exclusiva para o PACTOX.' : 'Mínimo de 10 caracteres, com letras e números. Nunca use uma senha real nesta demonstração.' }) : null));
+    if (mode !== 'reset') fields.push(h('div', { class: 'field' }, h('label', { for: 'au-pw', text: mode === 'reset2' ? 'Nova senha' : 'Senha' }), pwWrap, mode !== 'login' ? h('small', { class: 'hint', text: REMOTE ? 'Mínimo de 12 caracteres, com letras e números. Use uma senha exclusiva para o PACTOX. Conferimos se ela já vazou, sem enviar a senha.' : 'Mínimo de 12 caracteres, com letras e números. Nunca use uma senha real nesta demonstração.' }) : null));
     form = h('form', { novalidate: true, on: { submit: onSubmit } }, fields, cap.el, err, submit);
+    if (mode === 'reset' && RESET) { const info = h('p', { class: 'small muted reset-wait', 'aria-live': 'off' }); if (RESET.remaining() > 0) { form.append(h('p', { class: 'small muted', text: 'Um link foi pedido há pouco neste aparelho. Use o e-mail mais recente.' }), info); resetCooldown(submit, 'Enviar link', info); } }
     const titles = { login: ['Entre no seu espaço', 'Acompanhe o que você deve e o que vai receber.'], signup: ['Crie sua conta', 'Uma única conta para comprar e vender.'], reset: ['Recuperar senha', REMOTE ? 'Enviaremos um link seguro para o seu e-mail.' : 'Enviaremos um código para o seu e-mail.'], reset2: ['Nova senha', 'Digite o código e escolha uma senha nova.'], newpass: ['Defina uma nova senha', 'Você abriu o link de recuperação. Escolha a nova senha.'] }[mode] || ['', ''];
     if (mode === 'sent' || mode === 'resetSent') {
       const isSent = mode === 'sent';
-      const msg = isSent ? `Enviamos um link de confirmação para ${S.authEmail}. Abra o e-mail (confira também o spam), toque em “Confirmar” e você entra automaticamente.` : `Se existir uma conta para ${S.authEmail}, enviamos um link para criar uma nova senha. Ele vale por pouco tempo.`;
+      const msg = `Enviamos um link de confirmação para ${S.authEmail}. Abra o e-mail (confira também o spam), toque em “Confirmar” e você entra automaticamente.`;
       const capR = captchaBox();
-      const again = h('button', { class: 'btn ghost sm', on: { click: async (e) => { e.target.disabled = true; try { const t = await capR.need(); await (isSent ? api.resendSignup(S.authEmail, t) : api.requestReset(S.authEmail, t)); toast('Enviado de novo.'); } catch (ex) { toast(ex.message, 'err'); } finally { capR.reset(); setTimeout(() => { e.target.disabled = false; }, 60000); } } } }, icon('mail', 16), 'Reenviar');
-      const sentPanel = h('div', { class: 'auth-panel' }, h('span', { class: 'eyebrow' }, 'PACTOX 8.2 · ' + ENV_LABEL), h('h2', { text: isSent ? 'Confirme seu e-mail' : 'Confira seu e-mail' }), h('p', { class: 'muted', text: msg }),
-        capR.el, h('div', { class: 'actions' }, again, h('button', { class: 'link-btn', on: { click: () => { S.authMode = 'login'; render(); } } }, icon('left', 16), 'Voltar ao login')));
+      const againSignup = h('button', { class: 'btn ghost sm', on: { click: async (e) => { e.target.disabled = true; try { const t = await capR.need(); await api.resendSignup(S.authEmail, t); toast('Enviado de novo.'); } catch (ex) { toast(ex.message, 'err'); } finally { capR.reset(); setTimeout(() => { e.target.disabled = false; }, 60000); } } } }, icon('mail', 16), 'Reenviar');
+      const info = h('p', { class: 'small muted reset-wait', 'aria-live': 'off' });
+      const againReset = h('button', { class: 'btn ghost sm', type: 'button', id: 'reset-again', on: { click: async () => { try { await sendReset(S.authEmail, capR, tickR); } catch (ex) { toast(ex.message, 'err'); } } } }, icon('mail', 16), 'Reenviar link');
+      const tickR = isSent ? null : resetCooldown(againReset, 'Reenviar link', info);
+      const again = isSent ? againSignup : againReset;
+      const sentPanel = h('div', { class: 'auth-panel' }, h('span', { class: 'eyebrow' }, 'PACTOX 8.2 · ' + ENV_LABEL), h('h2', { text: isSent ? 'Confirme seu e-mail' : 'Confira seu e-mail' }), isSent ? h('p', { class: 'muted', text: msg }) : resetSentNote(S.authEmail),
+        capR.el, h('div', { class: 'actions' }, again, h('button', { class: 'link-btn', on: { click: () => { S.authMode = 'login'; render(); } } }, icon('left', 16), 'Voltar ao login')), isSent ? null : info);
       return h('div', { class: 'auth' }, h('div', { class: 'auth-card glass-strong' }, h('div', { class: 'auth-brand' }, logo(40), h('h1', null, 'O combinado tem valor.'), h('p', null, 'Acordos às claras.')), sentPanel));
     }
     const panel = h('div', { class: 'auth-panel' }, h('span', { class: 'eyebrow' }, REMOTE ? 'PACTOX 8.2 · ' + ENV_LABEL : 'PACTOX 8.1 · protótipo de testes'), h('h2', { text: titles[0] }), h('p', { class: 'muted', style: { margin: '0 0 18px' }, text: titles[1] }),
@@ -728,7 +821,7 @@
       const sub = h('button', { class: 'btn block', type: 'submit' }, 'Salvar nova senha');
       const upd = () => {
         const probs = C.passwordProblems(p1.value);
-        const R3 = [['mínimo de 10 caracteres', p1.value.length >= 10], ['letras e números', /[A-Za-z]/.test(p1.value) && /\d/.test(p1.value)], ['não use senhas óbvias', !/^(12345|senha|password|qwerty)/i.test(p1.value || '')]];
+        const R3 = [['mínimo de 12 caracteres', p1.value.length >= 12], ['letras e números', /[A-Za-z]/.test(p1.value) && /\d/.test(p1.value)], ['não use senhas óbvias', !/^(12345|senha|password|qwerty)/i.test(p1.value || '')]];
         rules.replaceChildren(...R3.map(([l, okk]) => h('li', { style: { color: okk && p1.value ? 'var(--ok)' : 'var(--muted)', fontWeight: 600 } }, (okk && p1.value ? '✓ ' : '• ') + l)));
         if (p2.value) { const same = p1.value === p2.value; match.textContent = same ? '✓ As senhas coincidem.' : 'As senhas ainda não coincidem.'; match.style.color = same ? 'var(--ok)' : 'var(--danger)'; p2.setAttribute('aria-invalid', String(!same)); } else { match.textContent = ''; p2.removeAttribute('aria-invalid'); }
         return probs;
@@ -765,9 +858,11 @@
     const send = h('button', { class: 'btn block', type: 'submit' }, icon('mail', 16), 'Enviar novo link');
     const form = h('form', { novalidate: true, on: { submit: async (e) => {
       e.preventDefault(); err.textContent = ''; send.disabled = true;
-      try { await api.requestReset(email.value, await cap.need()); S.authEmail = email.value.trim(); S.rec = null; S.authMode = 'resetSent'; history.replaceState(null, '', location.pathname); render(); }
-      catch (ex) { err.textContent = ex.message; cap.reset(); send.disabled = false; }
+      try { if (!C.isEmail(String(email.value || '').trim())) throw new Error('Digite um e-mail válido.'); await sendReset(email.value, cap, tickE); S.authEmail = email.value.trim(); S.rec = null; S.authMode = 'resetSent'; history.replaceState(null, '', location.pathname); render(); }
+      catch (ex) { err.textContent = ex.message; cap.reset(); if (tickE) tickE(); else send.disabled = false; }
     } } }, field('E-mail da sua conta', email), cap.el, err, send);
+    const infoE = h('p', { class: 'small muted reset-wait', 'aria-live': 'off' }); form.append(infoE);
+    const tickE = RESET ? resetCooldown(send, 'Enviar novo link', infoE) : null;
     const title = R.reason === 'expired' ? 'Link expirado ou já utilizado' : 'Link inválido';
     return card(ico('alert', 'warn'), h('h2', { text: title }),
       h('p', { class: 'muted', text: 'Por segurança, cada link de recuperação vale uma única vez e por pouco tempo. Peça um novo: nenhuma senha foi alterada.' }), form,
@@ -977,31 +1072,62 @@
     tab = tab || 'parcelas';
     const ratio = total ? (tt.paid + tt.discount) / total : 0;
     const plan = a.terms && !isRec(a) ? C.calcPlan(a.terms) : null;
-    const seller = person(a.sellerId), buyer = a.buyerId ? person(a.buyerId) : { name: a.buyerEmail + ' (convite)', photo: '' };
-    const actions = [];
-    if (pv && pv.authorId !== meId()) actions.push(h('button', { class: 'btn lime', on: { click: () => openProposal(a.id) } }, icon('handshake', 18), 'Analisar proposta v' + pv.no));
-    if (a.status === 'active' && !a.lockedBy) {
-      const n = nextOpen(a);
-      if (r === 'buyer' && n && C.OPEN.includes(n.status) && !n.earlyId) actions.push(h('button', { class: 'btn', on: { click: () => openPay(a.id, n.id) } }, icon('upload', 18), 'Informar pagamento'));
-      if (!pv) actions.push(h('button', { class: 'btn ghost', on: { click: () => (isRec(a) ? openRecurringChange(a.id) : openRenegotiate(a.id)) } }, icon(isRec(a) ? 'repeat' : 'swap', 18), isRec(a) ? 'Reajustar, suspender ou cancelar' : 'Propor mudança'));
-      if (!isRec(a) && !C.activeEarly(a) && !pv) actions.push(h('button', { class: 'btn ghost', on: { click: () => openEarlyNew(a.id) } }, icon('zap', 18), r === 'seller' ? 'Oferecer antecipação' : 'Antecipar parcelas'));
-      const ae = C.activeEarly(a); if (ae) actions.push(h('button', { class: 'btn ghost', on: { click: () => openEarly(a.id, ae.id) } }, icon('zap', 18), 'Antecipação em andamento'));
+    const seller = person(a.sellerId), buyer = a.buyerId ? person(a.buyerId) : { name: invitedName(a), photo: '', invited: true };
+    /* t110u: ações principais ficam à vista; as secundárias vão para "Mais opções" (disclosure com rótulo, subtítulo e indicador de expansão);
+       recusa/cancelamento ficam num grupo separado, na cor semântica de erro, e continuam abrindo as mesmas telas de confirmação. */
+    const actions = [], more = [], danger = [];
+    const pvOther = pv && pv.authorId !== meId();
+    const mineP = a.status === 'proposed' && pv && pv.authorId === meId();   // t111u: proposta pendente feita por mim
+    const histItem = { icon: 'list', label: 'Histórico', hint: 'Versões, aceites, recusas e cancelamentos', run: () => go(`#/acordo/${a.id}/historico`) };
+    const noteItem = { icon: 'msg', label: 'Adicionar observações', hint: 'Nota visível para as duas partes', run: () => openNote(a.id) };
+    if (a.status === 'cancelled') {
+      more.push({ icon: 'doc', label: 'Detalhes do acordo', hint: 'Partes, condições e registro', run: () => go(`#/acordo/${a.id}/detalhes`) }, histItem);
+    } else if (mineP) {
+      actions.push(h('button', { class: 'btn lime block', on: { click: () => whatsappInvite(a) } }, icon('phone', 18), 'Convidar pelo WhatsApp'));
+      actions.push(h('button', { class: 'btn ghost block', on: { click: () => copyInvite(a) } }, icon('copy', 18), 'Copiar convite'));
+      more.push({ icon: 'mail', label: 'Enviar por e-mail', hint: 'Abre seu app de e-mail com o convite pronto', run: () => emailInvite(a) });
+      more.push({ icon: 'refresh', label: 'Reenviar convite', hint: a.buyerId ? 'Lembra a outra parte no PACTOX' : 'Novo e-mail do PACTOX; o anterior deixa de valer', run: () => resendInvite(a) });
+      more.push({ icon: 'edit', label: 'Editar proposta', hint: `Gera a versão ${pv.no + 1}; a v${pv.no} deixa de valer`, run: () => openEditProposal(a.id) });
+      more.push(noteItem, histItem);
+      if (pxlOn(a)) { const pm = pxl().inviteMeta && pxl().inviteMeta(a, { me: meId() }); if (pm) actions.push(pm); if (pxl().hasActive && pxl().hasActive(a)) danger.push({ icon: 'x', label: 'Revogar link do convite', hint: 'O link enviado deixa de valer agora; a proposta continua', run: () => pxl().revoke(a) }); }   // int.6: estado e revogação do PX LINK no mesmo cartão (sem cartão duplicado)
+      danger.push({ icon: 'x', label: 'Cancelar proposta', hint: 'Definitivo: convites param de valer e nada pode ser aceito', run: () => openCancelProposal(a.id) });
+    } else {
+      if (pvOther) actions.push(h('button', { class: 'btn lime', on: { click: () => openProposal(a.id) } }, icon('handshake', 18), 'Analisar proposta v' + pv.no));
+      if (a.status === 'active' && !a.lockedBy) {
+        const n = nextOpen(a);
+        if (r === 'buyer' && n && C.OPEN.includes(n.status) && !n.earlyId) actions.push(h('button', { class: 'btn', on: { click: () => openPay(a.id, n.id) } }, icon('upload', 18), 'Informar pagamento'));
+        if (!pv && isRec(a)) {
+          const rb = a.terms || {};
+          more.push({ icon: 'repeat', label: rb.cancelled ? 'Renovar contrato' : rb.suspended ? 'Retomar ou reajustar' : 'Reajustar, suspender ou renovar', hint: 'Propõe a mudança; nada vale antes do aceite da outra parte', run: () => openRecurringChange(a.id, false, rb.cancelled ? 'renew' : rb.suspended ? 'resume' : 'readjust') });
+          if (!rb.cancelled) danger.push({ icon: 'x', label: 'Propor cancelamento do contrato', hint: 'A outra parte precisa aceitar; justificativa obrigatória', run: () => openRecurringChange(a.id, false, 'cancel') });
+        } else if (!pv) more.push({ icon: 'swap', label: 'Propor mudança', hint: 'Valor, prazo, juros ou vencimento', run: () => openRenegotiate(a.id) });
+        if (!isRec(a) && !C.activeEarly(a) && !pv) more.push({ icon: 'zap', label: r === 'seller' ? 'Oferecer antecipação' : 'Antecipar parcelas', hint: r === 'seller' ? 'Desconto para receber antes' : 'Pagar antes com desconto', run: () => openEarlyNew(a.id) });
+        const ae = C.activeEarly(a); if (ae) actions.push(h('button', { class: 'btn ghost', on: { click: () => openEarly(a.id, ae.id) } }, icon('zap', 18), 'Antecipação em andamento'));
+      }
+      (a.delays || []).filter((d) => d.status === 'pending').forEach((d) => { const mine = d.versions[d.versions.length - 1].authorId === meId(); if (mine) more.push({ icon: 'clock', label: 'Justificativa enviada', hint: 'Ver a justificativa de atraso e a resposta', run: () => openDelayRespond(a.id, d.id) }); else actions.push(h('button', { class: 'btn lime', on: { click: () => openDelayRespond(a.id, d.id) } }, icon('clock', 18), 'Responder justificativa')); });
+      if (a.billing === 'single' && r === 'seller' && a.buyerId && ['active', 'settled'].includes(a.status)) more.push({ icon: 'repeat', label: 'Transformar em pacote ou recorrente', hint: 'Cria um novo acordo a partir deste', run: () => newAgreement({ fromAgreementId: a.id, title: a.title, category: a.category, group: a.group, billing: 'recurring' }) });
+      if (a.status === 'refused' && r === 'seller') actions.push(h('button', { class: 'btn', on: { click: () => openCounter(a.id, true) } }, icon('edit', 18), 'Enviar nova proposta'));
+      more.push(noteItem);
+      more.push({ icon: 'doc', label: 'Detalhes do acordo', hint: 'Partes, condições e registro', run: () => go(`#/acordo/${a.id}/detalhes`) });
+      more.push(histItem);
+      if (pvOther) danger.push({ icon: 'x', label: 'Recusar proposta v' + pv.no, hint: 'Abre a proposta: o motivo da recusa é obrigatório', run: () => openProposal(a.id) });
+      if (a.status === 'refused' && !a.currentVersion && (a.createdBy || a.sellerId) === meId()) danger.push({ icon: 'x', label: 'Cancelar proposta', hint: 'Encerra de vez; o histórico fica guardado', run: () => openCancelProposal(a.id) });
     }
-    (a.delays || []).filter((d) => d.status === 'pending').forEach((d) => actions.push(h('button', { class: 'btn ' + (d.versions[d.versions.length - 1].authorId !== meId() ? 'lime' : 'ghost'), on: { click: () => openDelayRespond(a.id, d.id) } }, icon('clock', 18), d.versions[d.versions.length - 1].authorId !== meId() ? 'Responder justificativa' : 'Justificativa enviada')));
-    if (a.billing === 'single' && r === 'seller' && a.buyerId && ['active', 'settled'].includes(a.status)) actions.push(h('button', { class: 'btn ghost', on: { click: () => newAgreement({ fromAgreementId: a.id, title: a.title, category: a.category, group: a.group, billing: 'recurring' }) } }, icon('repeat', 18), 'Transformar em pacote ou recorrente'));
-    if (a.status === 'refused' && r === 'seller') actions.push(h('button', { class: 'btn', on: { click: () => openCounter(a.id, true) } }, icon('edit', 18), 'Enviar nova proposta'));
-    actions.push(h('button', { class: 'btn ghost', on: { click: () => openNote(a.id) } }, icon('msg', 18), 'Observação'));
+    const isProp = !a.currentVersion || !!pv || ['proposed', 'refused'].includes(a.status);
+    const moreBox = moreOptions('ag:' + a.id, { items: more, danger, subtitle: isProp ? 'Detalhes e gerenciamento da proposta' : 'Detalhes e gerenciamento do acordo' });
 
     const head = h('section', { class: 'detail-head glass' },
       h('div', { class: 'row', style: { alignItems: 'flex-start' } }, h('span', { class: 'ag-ico', style: { width: '52px', height: '52px', borderRadius: '16px' } }, icon(agIcon(a), 26)),
         h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'eyebrow', text: a.category + ' · ' + BILL[a.billing || 'installment'] + (a.currentVersion ? ` · versão vigente v${a.currentVersion}` : ` · proposta v${a.versions.length}`) }), h('h2', { style: { margin: '2px 0 6px', fontSize: '22px', letterSpacing: '-.035em', lineHeight: 1.15 }, text: a.title }), pill(lbl, kind))),
-      h('div', { class: 'parties', style: { marginTop: '14px' } }, partyChip(seller, a.sellerId === meId() ? 'Vende · você' : 'Vende'), icon('right', 16, 'muted'), partyChip(buyer, a.buyerId === meId() ? 'Compra · você' : 'Compra')),
+      h('div', { class: 'parties', style: { marginTop: '14px' } }, partyChip(seller, roleNames(a)[0] + (a.sellerId === meId() ? ' · você' : '')), icon('right', 16, 'muted'), partyChip(buyer, buyer.invited ? 'Aguardando cadastro' : roleNames(a)[1] + (a.buyerId === meId() ? ' · você' : ''))),
       a.status === 'active' || a.status === 'settled' || a.status === 'consolidated'
         ? h('div', { class: 'balance' }, ring(ratio, 76, `${Math.round(ratio * 100)}% quitado`), h('div', null, h('div', { class: 'eyebrow' }, r === 'seller' ? 'Saldo a receber' : 'Saldo a pagar'), h('div', { class: 'big', text: money(tt.open, cur(a)) }), h('div', { class: 'small muted', text: isRec(a) ? `Pago ${money(tt.paid, cur(a))} · ${a.schedule.filter((x) => x.kind === 'recurring').length} cobrança(s) gerada(s) até agora` : `Pago ${money(tt.paid, cur(a))} de ${money(total, cur(a))} contratados` })))
-        : h('div', { class: 'balance' }, h('div', null, h('div', { class: 'eyebrow' }, 'Valor total proposto'), h('div', { class: 'big', text: money(total, cur(a)) }), h('div', { class: 'small muted', text: 'As parcelas só são geradas depois do aceite das duas partes.' }))),
+        : h('div', { class: 'balance' }, h('div', null, h('div', { class: 'eyebrow' }, a.status === 'cancelled' ? 'Valor da proposta cancelada' : 'Valor total proposto'), h('div', { class: 'big', text: money(a.status === 'cancelled' && !total && a.versions.length ? contracted({ ...a, terms: a.versions[a.versions.length - 1].terms, schedule: [] }) : total, cur(a)) }), h('div', { class: 'small muted', text: a.status === 'cancelled' ? 'Nada foi gerado nem cobrado.' : 'As parcelas só são geradas depois do aceite das duas partes.' }))),
+      agSummary(a),
+      a.status === 'cancelled' ? h('div', { class: 'note', style: { marginTop: '12px' } }, icon('x', 18), `Cancelada${a.cancelledBy ? ' por ' + (a.cancelledBy === meId() ? 'você' : person(a.cancelledBy).name) : ''}${a.cancelledAt ? ' em ' + U.dateTime(a.cancelledAt) : ''}${a.cancelReason ? ' · “' + a.cancelReason + '”' : ''}. Convites sem efeito; o histórico continua disponível.`) : null,
       a.lockedBy ? h('div', { class: 'note', style: { marginTop: '12px' } }, icon('layers', 18), 'Este acordo está em uma proposta de unificação. Ele fica travado até a resposta.') : null,
       a.consolidatedInto ? h('div', { class: 'note', style: { marginTop: '12px' } }, icon('layers', 18), h('span', null, 'Saldo aberto levado à unificação. ', h('button', { class: 'link-btn', on: { click: () => go('#/acordo/' + a.consolidatedInto) } }, 'Abrir acordo unificado'))) : null,
-      h('div', { class: 'actions' }, actions));
+      actions.length ? h('div', { class: 'actions' + (mineP ? ' invite-stack' : '') }, actions) : null, moreBox);
     const tabs = [['parcelas', 'Parcelas'], ['negociacao', 'Negociação'], ['antecipacoes', 'Antecipações'], ['historico', 'Histórico'], ['detalhes', 'Detalhes']];
     const tabBar = h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([k, l]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), on: { click: () => go(`#/acordo/${a.id}/${k}`) } }, l)));
     const body = tab === 'parcelas' ? installmentsTab(a) : tab === 'negociacao' ? versionsTab(a) : tab === 'antecipacoes' ? earlyTab(a) : tab === 'historico' ? historyTab(a) : detailsTab(a);
@@ -1009,7 +1135,60 @@
       isRec(a) && a.terms ? recurringAside(a) : plan ? [kv('Modalidade', { none: 'Sem juros', simple: 'Juros simples', price: 'Tabela Price' }[plan.method]), kv('Taxa', U.pct(a.terms.ratePct) + ' a.m.'), kv('Parcelas', `${a.terms.count}× ${money(plan.installmentCents, cur(a))}`), plan.downCents ? kv('Entrada', money(plan.downCents, cur(a))) : null, plan.extrasCents ? kv('Extras', money(plan.extrasCents, cur(a))) : null, kv('Juros totais', money(plan.interestCents, cur(a))), kv('Total contratado', money(plan.grandTotalCents, cur(a))), kv('Previsão de quitação', date(plan.settlementDate)), tt.discount ? kv('Economia com descontos', money(tt.discount, cur(a))) : null]
         : h('p', { class: 'muted small', text: 'Ainda sem condições vigentes — aguardando o primeiro aceite.' })),
       h('div', { class: 'card glass' }, h('div', { class: 'row' }, h('span', { class: 'ev-ico ok' }, icon('shield', 14)), h('b', null, 'Regra do PACTOX')), h('p', { class: 'small muted', style: { margin: '6px 0 0' }, text: 'Nenhuma condição muda sem que as duas partes aceitem exatamente a mesma versão. Parcelas pagas nunca são alteradas.' })));
-    return h('div', null, h('button', { class: 'link-btn', style: { marginBottom: '8px' }, on: { click: goBack } }, icon('left', 16), t('back')), h('div', { class: 'detail-grid' }, h('div', null, head, tabBar, body), aside));
+    return h('div', null, U.backRow(goBack, { label: t('back') }), h('div', { class: 'detail-grid' }, h('div', null, head, tabBar, body), aside));
+  }
+  /* t111u · resumo do cartão: total, entrada, saldo, parcelamento e próximos vencimentos (sem e-mail/telefone). */
+  function agSummary(a) {
+    const pv = C.pendingVersion(a), tm = a.terms || (pv && pv.terms) || (a.versions.length ? a.versions[a.versions.length - 1].terms : null);
+    if (!tm) return null;
+    const items = [];
+    if (tm.mode === 'recurring') {
+      items.push(['Valor por período', money(tm.amountCents, cur(a))], ['Cobrança', ({ weekly: 'Semanal', monthly: 'Mensal', yearly: 'Anual' })[tm.periodicity] || 'Recorrente']);
+    } else {
+      const p = C.calcPlan(tm);
+      items.push(['Valor total', money(p.ok ? p.grandTotalCents : tm.totalCents, cur(a))]);
+      items.push(['Entrada', tm.downCents ? money(tm.downCents, cur(a)) : 'Sem entrada']);
+      if (a.currentVersion) items.push(['Saldo', money(C.totals(a).open, cur(a))]);
+      items.push(['Parcelamento', tm.count > 1 ? `${tm.count}× ${p.ok ? money(p.installmentCents, cur(a)) : ''}`.trim() : 'À vista']);
+    }
+    let next = [];
+    if (a.status === 'active') next = liveSchedule(a).filter((x) => C.OPEN.includes(x.status)).slice(0, 2).map((x) => `${dateShort(x.due)} · ${money(x.amountCents - (x.paidCents || 0), cur(a))}`);
+    else if (a.status === 'proposed' && tm.mode !== 'recurring') { const p = C.calcPlan(tm); if (p.ok) next = p.schedule.slice(0, 2).map((x) => `${dateShort(x.due)} · ${money(x.amountCents, cur(a))}`); }
+    return h('div', { class: 'ag-sum' }, items.map(([k, v]) => h('div', { class: 'ag-sum-i' }, h('span', { text: k }), h('b', { text: v }))),
+      next.length ? h('div', { class: 'ag-sum-i wide' }, h('span', { text: a.status === 'active' ? 'Próximos vencimentos' : 'Vencimentos previstos' }), h('b', { text: next.join('   ·   ') })) : null);
+  }
+  /* t110u · "Mais opções": acesso discreto às ações secundárias de proposta/acordo (nunca só o ícone "•••").
+     Disclosure acessível: botão com aria-expanded/aria-controls, área de toque ≥ 44px, Esc fecha e devolve o foco ao botão,
+     animação suave que some com prefers-reduced-motion; estado lembrado entre redesenhos da tela. */
+  function moreOptions(key, { items = [], danger = [], subtitle = 'Detalhes e gerenciamento da proposta' } = {}) {
+    const list = items.filter(Boolean), bad = danger.filter(Boolean);
+    if (!list.length && !bad.length) return null;
+    S.moreOpen = S.moreOpen || {};
+    const pid = 'mo-' + String(key).replace(/[^a-zA-Z0-9_-]/g, '-');
+    let open = !!S.moreOpen[key];
+    const row = (it, isDanger) => h('button', { type: 'button', class: 'mo-item' + (isDanger ? ' danger' : ''), on: { click: () => it.run() } },
+      h('span', { class: 'mo-ico', 'aria-hidden': 'true' }, icon(it.icon, 18)),
+      h('span', { class: 'mo-txt' }, h('b', { text: it.label }), it.hint ? h('small', { text: it.hint }) : null),
+      icon('right', 16, 'mo-go'));
+    const inner = h('div', { class: 'mo-inner' }, h('div', { class: 'mo-card' },
+      list.length ? h('div', { class: 'mo-list', role: 'group', 'aria-label': 'Outras ações' }, list.map((it) => row(it, false))) : null,
+      bad.length ? [list.length ? h('div', { class: 'mo-sep', role: 'separator' }) : null,
+        h('div', { class: 'mo-list mo-danger', role: 'group', 'aria-label': 'Recusa e cancelamento' }, h('div', { class: 'mo-danger-h', 'aria-hidden': 'true', text: 'Recusa e cancelamento' }), bad.map((it) => row(it, true)))] : null));
+    const panel = h('div', { class: 'mo-panel' + (open ? ' open' : ''), id: pid, hidden: !open, on: { keydown: (e) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); btn.focus(); } } } }, inner);
+    const btn = h('button', { type: 'button', class: 'mo-toggle', 'aria-expanded': String(open), 'aria-controls': pid, on: { click: () => setOpen(!open) } },
+      h('span', { class: 'mo-dots', 'aria-hidden': 'true' }, icon('more', 20)),
+      h('span', { class: 'mo-txt' }, h('b', { class: 'mo-title', text: 'Mais opções' }), h('small', { class: 'mo-sub', text: subtitle })),
+      h('span', { class: 'mo-chev', 'aria-hidden': 'true' }, icon('down', 18)));
+    const box = h('div', { class: 'mo' + (open ? ' is-open' : '') }, h('div', { class: 'mo-rule', 'aria-hidden': 'true' }), btn, panel);
+    const still = () => (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) || /reduced-motion/.test(document.documentElement.getAttribute('data-hb-adapt') || '');
+    function setOpen(v) {
+      open = v; S.moreOpen[key] = v;
+      btn.setAttribute('aria-expanded', String(v)); box.classList.toggle('is-open', v);
+      clearTimeout(panel._t);
+      if (v) { panel.hidden = false; if (still()) panel.classList.add('open'); else { void panel.offsetHeight; requestAnimationFrame(() => panel.classList.add('open')); } }
+      else { panel.classList.remove('open'); if (still()) panel.hidden = true; else panel._t = setTimeout(() => { if (!open) panel.hidden = true; }, 340); }
+    }
+    return box;
   }
   const kv = (k, v) => h('div', { class: 'kv' }, h('span', { text: k }), h('b', { text: v }));
   function instRow(a, s, { showReports = true } = {}) {
@@ -1019,7 +1198,7 @@
     if (r === 'seller' && s.status === 'review') side.push(h('button', { class: 'btn lime sm', on: { click: () => openReview(a.id, s.id) } }, 'Conferir'));
     if (a.status === 'active' && r === 'buyer' && st === 'overdue' && !s.delayId && !s.earlyId) side.push(h('button', { class: 'btn ghost sm', on: { click: () => openDelay(a.id, s.id) } }, 'Justificar atraso'));
     if (s.delayId) side.push(h('button', { class: 'btn ghost sm', on: { click: () => openDelayRespond(a.id, s.delayId) } }, 'Justificativa'));
-    side.push(h('button', { class: 'icon-btn sm', 'aria-label': 'Detalhes da parcela ' + instLabel(s), title: 'Detalhes, comprovantes e histórico', on: { click: () => openInstallment(a.id, s.id) } }, icon('more', 18)));
+    side.push(h('button', { class: 'inst-more', 'aria-label': 'Detalhes da parcela ' + instLabel(s) + ': comprovantes e histórico', title: 'Detalhes, comprovantes e histórico', on: { click: () => openInstallment(a.id, s.id) } }, h('span', { class: 'inst-more-t', text: 'Detalhes' }), icon('right', 16)));   // t110u: rótulo visível, não só "•••"
     const row = h('div', { class: 'inst' }, h('span', { class: 'inst-n ' + st + (k === 'warn' && st === 'pending' ? ' soon' : ''), text: instLabel(s), 'aria-label': 'Parcela ' + instLabel(s) }),
       h('div', { class: 'inst-main' }, h('div', { class: 'a', text: money(s.amountCents, cur(a)) }), h('div', { class: 'b' }, icon('calendar', 13), date(s.due), pill(l, k), s.earlyId && s.status !== 'paid' ? pill('Em antecipação', 'lime') : null, s.discountCents ? pill('Desconto ' + money(s.discountCents, cur(a)), 'lime') : null, s.paidCents && s.status !== 'paid' ? h('span', { text: 'pago ' + money(s.paidCents, cur(a)) }) : null, s.delayId ? pill('Justificativa em análise', 'info') : null, s.originalDue ? h('span', { class: 'muted', text: 'venc. original ' + dateShort(s.originalDue) + ' (atraso registrado)' }) : null, s.kind === 'recurring' && s.period ? h('span', { class: 'muted', text: 'período ' + dateShort(s.period.from) + '–' + dateShort(s.period.to) }) : null)),
       h('div', { class: 'inst-side' }, side),
@@ -1073,11 +1252,12 @@
   }
   function versionsTimeline(a) {
     const vs = [...a.versions].reverse();
-    const ST = { pending: ['Aguardando aceite', 'lime'], accepted: ['Aceita pelos dois', 'ok'], superseded: ['Substituída por contraproposta', ''], refused: ['Recusada', 'danger'] };
+    const ST = { pending: ['Aguardando aceite', 'lime'], accepted: ['Aceita pelos dois', 'ok'], superseded: ['Substituída por contraproposta', ''], refused: ['Recusada', 'danger'], cancelled: ['Cancelada por quem propôs', 'danger'] };
+    const stOf = (v) => (v.status === 'superseded' && v.supersededBy === 'edit' ? ['Substituída por edição', ''] : ST[v.status] || [String(v.status || '—'), '']);   // t111u
     return h('div', { class: 'timeline' }, vs.map((v) => {
       const au = v.authorId === meId() ? { ...S.me, name: 'Você' } : person(v.authorId);
       const after = C.summarizeTerms(v.terms);
-      return h('div', { class: 'tl-item glass ' + v.status }, h('div', { class: 'row between wrap' }, h('div', { class: 'row' }, avatar(au, 30), h('div', null, h('b', { text: `v${v.no} · ${v.kind === 'counter' ? 'Contraproposta' : v.kind === 'consolidation' ? 'Unificação' : 'Proposta'}${v.change && v.change !== 'start' ? ' · ' + CHG[v.change] : ''}` }), h('div', { class: 'small muted', text: `${au.name} · ${U.dateTime(v.at)}` }))), pill(...ST[v.status])),
+      return h('div', { class: 'tl-item glass ' + v.status }, h('div', { class: 'row between wrap' }, h('div', { class: 'row' }, avatar(au, 30), h('div', null, h('b', { text: `v${v.no} · ${v.kind === 'counter' ? 'Contraproposta' : v.kind === 'consolidation' ? 'Unificação' : v.kind === 'edit' ? 'Proposta editada' : 'Proposta'}${v.change && v.change !== 'start' ? ' · ' + CHG[v.change] : ''}` }), h('div', { class: 'small muted', text: `${au.name} · ${U.dateTime(v.at)}` }))), pill(...stOf(v))),
         h('div', { class: 'small', style: { marginTop: '8px' }, text: '“' + v.reason + '”' }), termsDiff(v.before, after, cur(a)),
         v.refuseReason ? h('div', { class: 'small', style: { marginTop: '6px' } }, h('b', null, 'Motivo da recusa: '), v.refuseReason) : null,
         h('div', { class: 'hashline', style: { marginTop: '8px' }, text: 'termos sha256 ' + v.termsHash.slice(0, 24) + '… · aceites: ' + v.acceptedBy.map((x) => (x.userId === meId() ? 'você' : person(x.userId).name)).join(' + ') }),
@@ -1577,7 +1757,7 @@
       waiting.length ? h('div', { class: 'list' }, waiting.map((x) => item(x.t, x.d, x.go, x.ic))) : h('p', { class: 'muted small', text: 'Nenhuma proposta sua em aberto.' }),
       S.cons.length ? [h('div', { class: 'section-h' }, h('h2', null, 'Unificações')), h('div', { class: 'list' }, S.cons.map((c) => item(c.title, `${c.snapshot.map((s) => s.title).join(' + ')} · ${{ pending: 'em negociação', accepted: 'aceita', refused: 'recusada' }[c.status]}`, () => openConsolidation(c.id), 'layers')))] : null,
       h('div', { class: 'section-h' }, h('h2', null, 'Histórico de negociações')),
-      closed.length ? h('div', { class: 'card glass', style: { padding: '6px 14px' } }, closed.slice(0, 20).map(({ a, v }) => h('div', { class: 'kv' }, h('button', { class: 'link-btn', on: { click: () => go(`#/acordo/${a.id}/negociacao`) } }, `${a.title} · v${v.no}`), h('b', null, pill({ accepted: 'Aceita', refused: 'Recusada', superseded: 'Substituída' }[v.status], { accepted: 'ok', refused: 'danger' }[v.status] || ''))))) : h('p', { class: 'muted small', text: 'Sem negociações encerradas ainda.' }));
+      closed.length ? h('div', { class: 'card glass', style: { padding: '6px 14px' } }, closed.slice(0, 20).map(({ a, v }) => h('div', { class: 'kv' }, h('button', { class: 'link-btn', on: { click: () => go(`#/acordo/${a.id}/negociacao`) } }, `${a.title} · v${v.no}`), h('b', null, pill({ accepted: 'Aceita', refused: 'Recusada', superseded: 'Substituída', cancelled: 'Cancelada' }[v.status] || String(v.status), { accepted: 'ok', refused: 'danger', cancelled: 'danger' }[v.status] || ''))))) : h('p', { class: 'muted small', text: 'Sem negociações encerradas ainda.' }));
   }
 
   /* ---------- Unificação ---------- */
@@ -1749,24 +1929,31 @@
     const me = S.me;
     const name = h('input', { value: me.name, maxlength: '60' });
     const photoIn = h('input', { type: 'file', id: 'photo', accept: 'image/png,image/jpeg,image/webp', on: { change: async (e) => { try { const url = await resizePhoto(e.target.files[0]); await call(() => api.updateProfile(S.token, { photo: url }), 'Foto atualizada.'); } catch (x) { toast(x.message, 'err'); } } } });
-    const pcur = h('input', { id: 'pf-pw-cur', type: 'password', autocomplete: 'current-password' }), pnew = h('input', { id: 'pf-pw-new', type: 'password', autocomplete: 'new-password' });
+    const [pcur, pcurWrap] = pwInput('pf-pw-cur', 'current-password'), [pnew, pnewWrap] = pwInput('pf-pw-new', 'new-password'); // mesmo componente da entrada (com olho)
+    pcur.removeAttribute('placeholder'); pnew.removeAttribute('placeholder');
+    const pwField = (label, inp, wrap) => h('div', { class: 'field' }, h('label', { for: inp.id, text: label }), wrap);
+    const secHead = (ic, title, desc) => h('div', { class: 'sec-head' }, h('span', { class: 'sec-ico', 'aria-hidden': 'true' }, icon(ic, 18)), h('div', null, h('h3', { text: title }), desc ? h('p', { class: 'small muted', text: desc }) : null));
     const capPw = captchaBox();
     const sessBox = h('div', null, U.skeleton(1));
     /* 8.2 · “Esqueci minha senha” (Supabase Auth): link por e-mail para o endereço cadastrado, sem pedir a senha atual */
     const forgotBox = h('div', { 'aria-live': 'polite' });
-    const forgotNote = () => h('div', { class: 'note ok', role: 'status', style: { marginTop: '10px' } }, icon('mail', 18), h('span', null, `Se o e-mail da conta estiver correto, enviamos um link para ${maskEmail(S.me.email)}. Ele vale uma vez e por pouco tempo. Abra neste aparelho, escolha a nova senha e pronto: não precisa da senha atual. Não chegou em alguns minutos? Olhe o spam.`));
-    if (S.forgotUntil && Date.now() < S.forgotUntil) forgotBox.replaceChildren(forgotNote()); // a tela é redesenhada em segundo plano: o aviso não pode sumir
+    const forgotInfo = h('p', { class: 'small muted reset-wait', 'aria-live': 'off' });
     const capForgot = typeof capPw !== 'undefined' ? capPw : { need: async () => undefined, reset: () => {} };
-    const forgotBtn = h('button', { class: 'btn sm ghost', type: 'button', on: { click: async () => {
-      forgotBtn.disabled = true; let cool = 60000;
-      try {
-        const t = await capForgot.need(); await api.requestReset(S.me.email, t); capForgot.reset();
-        S.forgotUntil = Date.now() + 60000; forgotBox.replaceChildren(forgotNote());
-      } catch (e) { toast(e.message, 'err'); if (e.code === 'CAPTCHA') cool = 0; }
-      setTimeout(() => { forgotBtn.disabled = false; }, cool);
+    const forgotBtn = h('button', { class: 'btn sm ghost', type: 'button', id: 'pf-forgot', on: { click: async () => {
+      try { const r = await sendReset(S.me.email, capForgot, forgotTick); if (r && (r.sent || r.cooling)) forgotBox.replaceChildren(resetSentNote(maskEmail(S.me.email))); }
+      catch (e) { toast(e.message, 'err'); }
     } } }, icon('mail', 16), 'Esqueci minha senha');
-    if (S.forgotUntil && Date.now() < S.forgotUntil) { forgotBtn.disabled = true; setTimeout(() => { forgotBtn.disabled = false; }, S.forgotUntil - Date.now()); }
-    api.listSessions(S.token).then((ss) => sessBox.replaceChildren(...ss.map((x) => kv(`${x.current ? 'Esta aba' : 'Outra sessão'} · ${x.ua.slice(0, 28)}`, 'expira ' + U.dateTime(new Date(x.expiresAt).toISOString()))))).catch(() => {});
+    const forgotTick = RESET ? resetCooldown(forgotBtn, 'Esqueci minha senha', forgotInfo) : null;
+    if (RESET && RESET.remaining() > 0) forgotBox.replaceChildren(resetSentNote(maskEmail(S.me.email))); // a tela é redesenhada em segundo plano: o aviso não pode sumir
+    /* Dispositivos conectados: tipo, sistema e navegador vêm do user-agent (js/dispositivo.js); nada novo é guardado */
+    const sessRow = (x) => { const d = PactoDevice.parse(x.ua); const when = x.current ? 'Ativo agora' : x.lastSeen ? 'Último acesso ' + U.ago(new Date(x.lastSeen).toISOString()) : '';
+      return h('li', { class: ['sess', x.current && 'current'], 'data-kind': d.kind }, h('span', { class: 'sess-ico', 'aria-hidden': 'true' }, icon(d.icon, 22)),
+        h('div', { class: 'sess-body' }, h('div', { class: 'sess-t' }, h('b', { text: d.title }), x.current ? h('span', { class: 'pill here', text: 'Este dispositivo' }) : null),
+          h('div', { class: 'sess-d', text: d.detail }), when ? h('div', { class: 'sess-w', title: x.lastSeen ? U.dateTime(new Date(x.lastSeen).toISOString()) : '', text: when }) : null)); };
+    const SESS_MAX = 4; // lista longa não domina a tela: mostra os mais recentes e deixa o resto atrás de um botão
+    const sessView = (ss) => { let all = false; const box = h('div'); const draw = () => { const shown = all ? ss : ss.slice(0, SESS_MAX);
+      box.replaceChildren(h('ul', { class: 'sess-list', 'aria-label': 'Dispositivos conectados' }, ...shown.map(sessRow)), ss.length > SESS_MAX ? h('button', { class: 'link-btn sess-more', type: 'button', 'aria-expanded': String(all), on: { click: () => { all = !all; draw(); } } }, all ? 'Mostrar menos' : `Mostrar mais ${ss.length - SESS_MAX} dispositivo(s)`) : null); }; draw(); return box; };
+    Promise.resolve(api.listSessions(S.token)).then((ss) => sessBox.replaceChildren(sessView(ss))).catch(() => sessBox.replaceChildren(h('div', { class: 'small muted', text: 'Não foi possível listar os dispositivos agora.' })));
     const logBox = h('div');
     const prefs = me.prefs;
     const setPref = (k, v) => call(() => api.updateProfile(S.token, { prefs: { ...prefs, [k]: v } }), 'Preferência salva.');
@@ -1782,21 +1969,31 @@
       h('section', { class: 'card glass' }, h('h2', { style: { margin: '0 0 4px', fontSize: '16px' } }, t('prefs')), h('p', { class: 'small muted', style: { margin: '0 0 6px' }, text: 'Lembretes de vencimento sem duplicidade (um por parcela e janela).' }),
         toggle('7 dias antes do vencimento', prefs.d7, (v) => setPref('d7', v)), toggle('3 dias antes', prefs.d3, (v) => setPref('d3', v)), toggle('No dia do vencimento', prefs.d0, (v) => setPref('d0', v)), toggle('Parcelas em atraso', prefs.overdue, (v) => setPref('overdue', v)),
         toggle('E-mail', false, () => {}, { disabled: true, badge: 'não ativo' }), toggle('Push no celular', false, () => {}, { disabled: true, badge: 'não ativo' }),
-        h('div', { class: 'actions', style: { marginTop: '8px' } }, h('button', { class: 'btn ghost sm', on: { click: () => go('#/assistente') } }, icon('robot', 16), 'Mais ajustes no Assistente PACTOX'), h('button', { class: 'btn ghost sm', id: 'tour-replay-perfil', on: { click: () => tourReplay() } }, icon('spark', 16), 'Rever o tour de boas-vindas'))),
+        h('div', { class: 'actions', style: { marginTop: '8px' } }, h('button', { class: 'btn ghost sm', on: { click: () => go('#/assistente') } }, icon('robot', 16), 'Mais ajustes no Assistente PACTOX'), h('button', { class: 'btn ghost sm', id: 'tour-replay-perfil', on: { click: () => tourReplay() } }, icon('spark', 16), 'Rever o tour de boas-vindas'), PXL && PXL.replay && REMOTE ? h('button', { class: 'btn ghost sm', id: 'pxl-replay-perfil', on: { click: () => PXL.replay() } }, icon('handshake', 16), 'Rever a apresentação do PACTOX') : null)),
       h('section', { class: 'card glass' }, h('h2', { style: { margin: '0 0 4px', fontSize: '16px' } }, 'Privacidade do contato'),
         toggle('Mostrar meu e-mail para quem tem acordo comigo', !!prefs.shareContact, (v) => setPref('shareContact', v)),
         h('p', { class: 'small muted', style: { margin: '6px 0 0' }, text: 'Desligado por padrão. Ninguém fora dos seus acordos vê seus dados; inadimplência nunca é exibida publicamente.' })),
       categoriesCard(),
       REMOTE ? mfaCard() : null,
-      h('section', { class: 'card glass' }, h('h2', { style: { margin: '0 0 12px', fontSize: '16px' } }, t('security')),
-        h('div', { class: 'field' }, h('label', null, 'Bloquear após inatividade'), seg([[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min']], prefs.autoLockMin, (v) => setPref('autoLockMin', v), 'Bloqueio automático')),
-        h('div', { class: 'form-grid' }, field('Senha atual', pcur), field('Nova senha', pnew, 'Mínimo de 10 caracteres, com letras e números.')),
-        capPw.el,
-        h('div', { class: 'actions' }, h('button', { class: 'btn sm ghost', on: { click: async () => { let t; try { t = await capPw.need(); } catch (e) { toast(e.message, 'err'); return; } await call(() => api.changePassword(S.token, { current: pcur.value, next: pnew.value, captchaToken: t }), 'Senha alterada. Outras sessões foram encerradas.'); capPw.reset(); } } }, icon('key', 16), 'Alterar senha'), REMOTE ? forgotBtn : null),
-        REMOTE ? h('p', { class: 'small muted', style: { margin: '8px 0 0' }, text: 'Perdeu a senha atual? Use “Esqueci minha senha”: enviamos um link para o e-mail cadastrado. Se você usa verificação em duas etapas, o código do app autenticador continua sendo exigido.' }) : null, REMOTE ? forgotBox : null,
-        h('hr', { class: 'divider' }), h('div', { class: 'eyebrow', style: { marginBottom: '4px' } }, 'Sessões ativas'), sessBox,
-        h('div', { class: 'actions' }, h('button', { class: 'btn ghost sm', on: { click: () => call(() => api.revokeOtherSessions(S.token), 'Outras sessões encerradas.') } }, 'Encerrar outras sessões'), h('button', { class: 'btn ghost sm', on: { click: lockNow } }, icon('lock', 16), t('lock')),
-          h('button', { class: 'btn ghost sm', on: { click: async () => { const v = await api.verifyLog(S.token).catch(handleErr); if (v) logBox.replaceChildren(h('div', { class: 'note ' + (v.ok ? 'ok' : 'danger'), style: { marginTop: '10px' } }, icon(v.ok ? 'shield' : 'alert', 18), v.ok ? `Log íntegro: ${v.count} eventos encadeados. Topo: ${v.head.slice(0, 16)}…` : `Adulteração detectada no evento #${v.brokenAt}: ${v.reason}.`)); } } }, icon('hash', 16), 'Verificar integridade do log')), logBox),
+      h('section', { class: 'card glass sec-card', id: 'security-card' }, h('h2', { style: { margin: '0 0 2px', fontSize: '16px' } }, t('security')), h('p', { class: 'small muted', style: { margin: '0 0 4px' }, text: 'Senha, aparelhos conectados e bloqueio da conta, cada um no seu bloco.' }),
+        /* 1 · trocar a senha (ação principal) */
+        h('div', { class: 'sec-group', id: 'sec-password' }, secHead('key', 'Alterar senha', 'Para trocar, confirme a senha atual e escolha uma nova.'),
+          h('div', { class: 'pw-grid' }, pwField('Senha atual', pcur, pcurWrap), pwField('Nova senha', pnew, pnewWrap)),
+          h('p', { class: 'sec-hint', text: 'A nova senha precisa ter no mínimo 12 caracteres, com letras e números.' }),
+          capPw.el,
+          h('div', { class: 'actions' }, h('button', { class: 'btn sm', id: 'pf-pw-save', type: 'button', on: { click: async () => { let t; try { t = await capPw.need(); } catch (e) { toast(e.message, 'err'); return; } await call(() => api.changePassword(S.token, { current: pcur.value, next: pnew.value, captchaToken: t }), 'Senha alterada. Outras sessões foram encerradas.'); capPw.reset(); } } }, icon('key', 16), 'Alterar senha'))),
+        /* 2 · recuperar o acesso (outro caminho: não precisa da senha atual) */
+        REMOTE ? h('div', { class: 'sec-group sec-recover', id: 'sec-recover' }, secHead('mail', 'Esqueceu a senha atual?', 'Receba um link no e-mail cadastrado e escolha a nova senha por lá, sem digitar a atual.'),
+          h('div', { class: 'actions' }, forgotBtn), forgotBox, RESET ? forgotInfo : null,
+          h('p', { class: 'small muted', style: { margin: '8px 0 0' }, text: 'Se você usa verificação em duas etapas, o código do app autenticador continua sendo exigido.' })) : null,
+        /* 3 · aparelhos conectados */
+        h('div', { class: 'sec-group', id: 'sec-sessions' }, secHead('laptop', 'Dispositivos conectados', 'Onde a sua conta está aberta agora. Se algum não for seu, encerre as outras sessões e troque a senha.'), sessBox,
+          h('div', { class: 'actions' }, h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => call(() => api.revokeOtherSessions(S.token), 'Outras sessões encerradas.') } }, icon('logout', 16), 'Encerrar outras sessões'))),
+        /* 4 · bloqueio e histórico */
+        h('div', { class: 'sec-group', id: 'sec-lock' }, secHead('lock', 'Bloqueio e histórico', 'Bloqueie a tela sozinho quando ficar parado e confira se o histórico de segurança não foi alterado.'),
+          h('div', { class: 'field' }, h('label', null, 'Bloquear após inatividade'), seg([[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min']], prefs.autoLockMin, (v) => setPref('autoLockMin', v), 'Bloqueio automático')),
+          h('div', { class: 'actions' }, h('button', { class: 'btn ghost sm', type: 'button', on: { click: lockNow } }, icon('lock', 16), t('lock')),
+            h('button', { class: 'btn ghost sm', id: 'verify-log', type: 'button', on: { click: async () => { const v = await api.verifyLog(S.token).catch(handleErr); if (v) logBox.replaceChildren(h('div', { class: 'note ' + (v.ok ? 'ok' : 'danger'), role: 'status', style: { marginTop: '10px' } }, icon(v.ok ? 'shield' : 'alert', 18), v.ok ? `Histórico íntegro: ${v.count} eventos encadeados. Topo: ${v.head.slice(0, 16)}…` : `Adulteração detectada no evento nº ${v.brokenAt}: ${v.reason}.`)); } } }, icon('shield', 16), 'Verificar integridade do histórico')), logBox)),
       REMOTE ? h('section', { class: 'card glass' }, h('h2', { style: { margin: '0 0 6px', fontSize: '16px' } }, ENV_LABEL), h('p', { class: 'small muted', style: { margin: '0 0 10px' }, text: 'Você está no ambiente de homologação: contas reais de teste, banco compartilhado e sincronização entre aparelhos. Use somente dados fictícios.' }),
         h('button', { class: 'btn ghost sm', on: { click: logout } }, icon('logout', 16), t('logout'))) : h('section', { class: 'card glass' }, h('h2', { style: { margin: '0 0 6px', fontSize: '16px' } }, t('demo')), h('p', { class: 'small muted', style: { margin: '0 0 10px' }, text: 'Para testar com dois usuários: abra uma segunda aba (ou janela anônima não funciona: ela não compartilha os dados) e entre com a outra conta. As mudanças aparecem ao vivo nas duas.' }),
         h('div', { class: 'actions' }, Seed.DEMO.filter((d) => d.email !== me.email).map((d) => h('button', { class: 'btn ghost sm', on: { click: () => switchTo(d.email) } }, icon('swap', 16), d.name)), h('button', { class: 'btn danger sm', on: { click: async () => { if (!confirm('Apagar todos os dados locais e recriar a demonstração?')) return; await api.resetAll(); sessionStorage.clear(); location.hash = ''; location.reload(); } } }, icon('refresh', 16), 'Reiniciar demonstração')),
@@ -1851,13 +2048,13 @@
     if (!before || before.mode !== 'recurring') return h('div', { class: 'diff' }, rows.map(([k, f]) => [h('div', { class: 'k', text: k }), h('div', { class: 'same', text: f(after) })]));
     return h('div', { class: 'diff' }, rows.map(([k, f]) => { const x = f(before), y = f(after); return [h('div', { class: 'k', text: k }), x === y ? h('div', { class: 'same', text: y }) : [h('span', { class: 'old', text: x }), icon('right', 14, 'muted'), h('span', { class: 'new', text: y })]]; }));
   }
-  function openRecurringChange(id, isCounter) {
+  function openRecurringChange(id, isCounter, prefer, asEdit) {
     const a = findAg(id); if (!a) return;
     const pv = C.pendingVersion(a);
     const base = { ...(isCounter && pv ? pv.terms : a.terms || (pv && pv.terms)) };
     const notActive = a.status !== 'active';
     const kinds = notActive ? [['readjust', 'Ajustar condições']] : base.cancelled ? [['renew', 'Renovar']] : base.suspended ? [['resume', 'Retomar'], ['readjust', 'Reajustar'], ['cancel', 'Cancelar']] : [['readjust', 'Reajustar'], ['suspend', 'Suspender'], ['cancel', 'Cancelar'], ['renew', 'Renovar/estender']];
-    let kind = kinds[0][0];
+    let kind = prefer && kinds.some((k) => k[0] === prefer) ? prefer : kinds[0][0];   // t110u: "Mais opções" abre já no tipo escolhido (ex.: Cancelar)
     const reason = h('textarea', { maxlength: '300', placeholder: 'Justificativa visível para a outra parte (obrigatória)' });
     const holder = h('div');
     let ed = null, endIn = null;
@@ -1880,9 +2077,10 @@
         else if (kind === 'cancel') terms = { ...base, suspended: false, cancelled: true };
         else terms = { ...base, suspended: false, cancelled: false, endDate: endIn.value || null };
         if (C.cleanText(reason.value).length < 3) { toast('Explique o motivo da mudança.', 'err'); reason.focus(); return; }
+        if (asEdit) { if (await call(() => api.editProposal(S.token, id, { terms, reason: reason.value, expectedVersion: pv && pv.no }), `Proposta atualizada para a versão ${(pv ? pv.no : 0) + 1}. A anterior fica no histórico e não pode mais ser aceita.`)) closeSheet(); return; }   // t111u
         if (await call(() => api.propose(S.token, id, { terms, reason: reason.value }), 'Proposta enviada. Nada muda até a outra parte aceitar.')) closeSheet();
-      } } }, icon('check', 18), isCounter ? 'Enviar contraproposta' : 'Enviar para aceite')));
-    sheet((isCounter ? 'Contraproposta · ' : 'Mudança no contrato · ') + a.title, body);
+      } } }, icon('check', 18), asEdit ? `Salvar como versão ${(pv ? pv.no : 0) + 1}` : isCounter ? 'Enviar contraproposta' : 'Enviar para aceite')));
+    sheet((asEdit ? 'Editar proposta · ' : isCounter ? 'Contraproposta · ' : 'Mudança no contrato · ') + a.title, body);
   }
   function openRecurringProposal(a, v) {
     const au = person(v.authorId);
@@ -2089,7 +2287,7 @@
     else if (tab === 'comprovantes') { const reps = []; ags.forEach((a) => a.schedule.forEach((s) => s.reports.forEach((rep) => reps.push({ a, s, rep })))); body = reps.length ? h('div', { class: 'stack' }, reps.reverse().map((x) => h('div', null, h('div', { class: 'small muted', text: `${x.a.title} · ${isRec(x.a) ? 'período' : 'parcela'} ${instLabel(x.s)}` }), reportView(x.a, x.rep)))) : empty('clip', 'Sem comprovantes', 'Os comprovantes enviados pelo cliente aparecem aqui.'); }
     else if (tab === 'observacoes') { const ns = []; ags.forEach((a) => a.notes.forEach((n) => ns.push({ a, n }))); body = h('div', null, ns.length ? h('div', { class: 'card glass' }, ns.sort((x, y) => y.n.at.localeCompare(x.n.at)).map((x) => h('div', { class: 'kv' }, h('span', null, `${x.n.by === meId() ? 'Você' : person(x.n.by).name} · ${x.a.title} · ${U.dateTime(x.n.at)}`), h('b', { style: { fontWeight: 500, textAlign: 'left', flex: 1, marginLeft: '12px' }, text: x.n.text })))) : empty('msg', 'Sem observações', 'Registre observações dentro de cada acordo; elas são visíveis para as duas partes.')); }
     else { body = h('div', null, U.skeleton(2)); api.clientDetail(S.token, cid).then((d) => body.replaceChildren(d.events.length ? h('div', { class: 'feed' }, d.events.map(post).filter(Boolean)) : empty('clock', 'Sem histórico', ''))).catch(handleErr); }
-    return h('div', null, h('button', { class: 'link-btn', style: { marginBottom: '8px' }, on: { click: () => go('#/clientes') } }, icon('left', 16), t('clients')), h('div', { style: { maxWidth: '900px' } }, head, tabBar, body));
+    return h('div', null, h('div', { style: { maxWidth: '900px' } }, head, tabBar, body)); // o Voltar padrão vem do backRow() global (antes havia dois)
   }
 
   /* ---------- Assistente PACTO ---------- */
@@ -2158,7 +2356,7 @@
     const root = $root();
     if (S.locked && S.token) return; // bloqueado: nada financeiro é desenhado
     if (S.rec) { document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; root.replaceChildren(recoveryView()); return; }
-    if (!S.token) { document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; root.replaceChildren(authView()); return; }
+    if (!S.token) { document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; { const ln = PXL && PXL.landing && PXL.landing(); if (ln) { root.replaceChildren(ln); return; } const av = authView(), bn = PXL && PXL.authBanner && PXL.authBanner(); const ac = bn && av.querySelector('.auth-card'); if (ac) ac.insertBefore(bn, ac.children[1] || null); root.replaceChildren(av); return; } }
     if (!S.me) { root.replaceChildren(h('div', { class: 'main', style: { paddingTop: '30px' } }, U.skeleton(4))); return; }
     const r = route(), y = window.scrollY;
     BACKNAV.visit(location.hash || '#/inicio');
@@ -2198,6 +2396,9 @@
     if (prev === location.hash) window.scrollTo(0, y); else window.scrollTo(0, 0);
   }
   addEventListener('hashchange', () => { closeSheet(true); S.menu = false; render(); });
+  // t114u: cabeçalho fixo vira faixa de vidro opaca só quando há conteúdo rolando por baixo
+  const markScrolled = () => document.documentElement.toggleAttribute('data-scrolled', (window.scrollY || 0) > 4);
+  addEventListener('scroll', markScrolled, { passive: true }); addEventListener('hashchange', () => requestAnimationFrame(markScrolled)); markScrolled();
   addEventListener('resize', () => { const b = document.querySelector('.tabbar'); if (b) placeTabPill(b); });
   // sincronização ao vivo entre abas (dois usuários no mesmo aparelho)
   let syncT; (REMOTE ? api._adapter : adapter).subscribe(() => { clearTimeout(syncT); syncT = setTimeout(() => { if (S.token && !S.locked) refresh({ background: true }); }, 120); });
@@ -2248,8 +2449,15 @@
   }
   /* PACTO Studio (Etapa 1, WIP local): o servidor decide quem é fundador; sem servidor/flag, nada aparece. */
   const STUDIO = window.PactoStudio || null;
+  const PXL = window.PxLinkUI || null;   // NB-31/32
   if (STUDIO) STUDIO.init({ render: () => render(), go, api: REMOTE ? api : null }); // item 3: no modo supabase o Studio fala com a pacto-api real
   const EMP = window.PactoEmpresas || null;
   if (EMP) EMP.init({ render: () => render(), go, api: REMOTE ? api : null, me: () => S.me, back: goBack, canBack: () => BACKNAV.size > 1, err: handleErr });
+  /* NB-31/32 · PX LINK (convites) e primeiro cadastro: só no modo servidor; o servidor decide se está ligado (flags). */
+  if (PXL) PXL.init({ render: () => render(), go, api: REMOTE ? api : null, me: () => S.me, toast, err: (e) => handleErr(e, { write: true }), refresh: (o) => refresh(o),
+    openAgreement: (id) => go('#/acordo/' + id),
+    /* a apresentação do PX LINK já fez as boas-vindas: o tour de dicas fica em Perfil > Rever o tour */
+    tourSeen: () => { const uid = meId(); if (!uid) return; TOUR.uid = uid; TOUR.status = 'done'; localStorage.setItem(tourKey(uid), '1'); if (REMOTE && S.token) api.tourMark('skipped').catch(() => {}); },
+    openSignup: (email) => { S.authMode = 'signup'; S.authEmail = email; render(); }, blocked: () => !tourEligible() });
   boot().then(hideSplash, (e) => { hideSplash(); try { RES.log.add('boot', e, { op: 'boot' }); } catch {} const f = RES.friendly(e, { what: 'dados' }); toast(RES.isTransient(e) ? 'Não foi possível conectar agora. Verifique a internet.' : 'Não foi possível abrir o aplicativo agora.', 'err', { key: 'boot', action: { label: 'Tentar novamente', onClick: () => location.reload() } }); });
 })();

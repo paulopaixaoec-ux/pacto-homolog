@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://mionyoxbeaxdjzuoohmd.supabase.co wss://mionyoxbeaxdjzuoohmd.supabase.co https://api.open-meteo.com https://geocoding-api.open-meteo.com; manifest-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types pactox-sw">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://mionyoxbeaxdjzuoohmd.supabase.co wss://mionyoxbeaxdjzuoohmd.supabase.co https://api.open-meteo.com https://geocoding-api.open-meteo.com https://api.pwnedpasswords.com; manifest-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types pactox-sw">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#EAF5EC" media="(prefers-color-scheme: light)">
@@ -46,6 +46,8 @@
   <link rel="stylesheet" href="css/assinatura.css">
   <link rel="stylesheet" href="css/empresas.css">
   <link rel="stylesheet" href="css/resiliencia.css">
+  <link rel="stylesheet" href="css/pxlink.css">
+  <link rel="stylesheet" href="css/refino-uxui.css">
 </head>
 <body>
   <div class="ambient" aria-hidden="true"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div><div class="grain"></div></div>
@@ -70,10 +72,14 @@
   <script src="js/core.js"></script>
   <script src="js/api.js"></script>
   <script src="js/seed.js"></script>
+  <script src="js/pwned-local.js"></script>
+  <script src="js/pwned.js"></script>
   <script src="js/resiliencia.js"></script>
   <script src="js/remote.js"></script>
   <script src="js/welcome.js"></script>
   <script src="js/ui.js"></script>
+  <script src="js/dispositivo.js"></script>
+  <script src="js/recuperacao.js"></script>
   <script src="js/hingabexit.js"></script>
   <script src="js/px-accents.js"></script>
   <script src="js/studio-theme-lib.js"></script>
@@ -83,6 +89,8 @@
   <script src="js/studio.js"></script>
   <script src="js/areas.js"></script>
   <script src="js/empresas.js"></script>
+  <script src="js/pxlink.js"></script>
+  <script src="js/pxlink-ui.js"></script>
   <script src="js/app.js"></script>
   <script src="js/pwa.js"></script>
 </body>

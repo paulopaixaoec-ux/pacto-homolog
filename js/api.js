@@ -47,7 +47,11 @@
     };
   }
 
-  function createPactoAPI({ adapter = memoryAdapter(), clock = { now: () => new Date() }, iterations = 210000, idleDefaultMin = 10 } = {}) {
+  function createPactoAPI({ adapter = memoryAdapter(), clock = { now: () => new Date() }, iterations = 210000, idleDefaultMin = 10, inviteHooks = null } = {}) {
+    /* t111u · ganchos de convite: o PX LINK (outra frente) pode registrar onRevoke/onResend para invalidar/reemitir os SEUS tokens.
+       Aqui só existe o convite atual (e-mail do sistema + vínculo pelo e-mail no cadastro). Falha no gancho não desfaz a regra. */
+    const hooks = inviteHooks || {};
+    const runHook = async (name, payload) => { try { if (typeof hooks[name] === 'function') await hooks[name](payload); } catch (e) { /* gancho externo não pode quebrar o cancelamento */ } };
     const now = () => clock.now();
     const at = () => now().toISOString();
     const today = () => C.brtDate(now()); // "hoje" no calendário de America/Sao_Paulo
@@ -148,7 +152,7 @@
       delete s.codes[k];
     }
     function claimInvites(s, user) {
-      s.agreements.forEach((a) => { if (!a.buyerId && a.buyerEmail === user.email && a.sellerId !== user.id) { a.buyerId = user.id; a.buyerEmail = null; notify(s, a.sellerId, { type: 'joined', title: 'Comprador entrou no PACTOX', body: `${user.name} agora pode responder a “${a.title}”.`, agreementId: a.id }); notify(s, user.id, { type: 'proposal', title: 'Você tem uma proposta de acordo', body: `“${a.title}” aguarda sua resposta.`, agreementId: a.id, key: 'claim:' + a.id }); } });
+      s.agreements.forEach((a) => { if (!a.buyerId && a.buyerEmail === user.email && a.sellerId !== user.id && a.status !== 'cancelled' && !(a.invites || []).some((i) => i.status === 'revoked' && i.revokeReason === 'proposal.cancelled')) { a.buyerId = user.id; a.buyerEmail = null; notify(s, a.sellerId, { type: 'joined', title: 'Comprador entrou no PACTOX', body: `${user.name} agora pode responder a “${a.title}”.`, agreementId: a.id }); notify(s, user.id, { type: 'proposal', title: 'Você tem uma proposta de acordo', body: `“${a.title}” aguarda sua resposta.`, agreementId: a.id, key: 'claim:' + a.id }); } });
     }
     function limiter(s, email) {
       const a = s.attempts[email] || { fails: 0, until: 0 };
@@ -328,7 +332,7 @@
             notify(s, cp.id, { type: 'proposal', title: role === 'buyer' ? 'Compra registrada por quem vai pagar' : 'Nova proposta de acordo', body: why, agreementId: ag.id, amountCents: t.totalCents || t.amountCents });
             emit(s, 'negotiation.created', { recipientId: cp.id, agreementId: ag.id, data: { version: 1, billing: ag.billing, initiatorRole: role } });
           }
-          else mail(s, e, 'Você recebeu uma proposta no PACTOX', `${u.name} propôs um acordo: ${ag.title}. Crie sua conta com este e-mail para responder.`);
+          else { mail(s, e, 'PACTOX | O combinado tem valor.', 'Você recebeu um convite para consultar uma proposta no PACTOX. Crie sua conta com este e-mail para ver as condições e responder.'); C.recordInvite(ag, { id: uid('inv'), at: at(), by: u.id, channel: 'email', versionNo: 1 }); }
           return ag;
         });
       },
@@ -361,9 +365,75 @@
           return a;
         });
       },
+      /* t111u · proposta pendente: cancelar (final, revoga convites, preserva auditoria), editar (gera V2…), reenviar convite. */
+      async cancelProposal(token, id, { expectedVersion, reason } = {}) {
+        let revoked = [];
+        const out = await authed(token, async (s, u) => {
+          requireVerified(u);
+          const a = s.agreements.find((x) => x.id === id); if (!a) fail('NOT_FOUND', 'Acordo não encontrado.');
+          const r = C.cancelProposal(a, { userId: u.id, at: at(), reason, expectedVersion });
+          revoked = r.revoked;
+          await log(s, 'agreement.cancelled', u.id, a.id, { version: r.version, reason: a.cancelReason, invitesRevoked: r.revoked.map((i) => i.id) });
+          const cp = C.counterpartOf(a, u.id);
+          if (cp) {
+            notify(s, cp, { type: 'cancelled', title: 'Proposta cancelada', body: `${u.name} cancelou “${a.title}”${r.version ? ' · versão ' + r.version : ''}. Nada foi gerado e o aceite não é mais possível.`, agreementId: a.id });
+          }
+          return a;
+        });
+        await runHook('onRevoke', { agreementId: id, invites: revoked, reason: 'proposal.cancelled' });
+        return out;
+      },
+      async editProposal(token, id, { terms, reason, expectedVersion } = {}) {
+        const t = C.normalizeTerms(terms); const termsHash = await C.sha256Hex(C.canonical(t));
+        let revoked = [];
+        const out = await authed(token, async (s, u) => {
+          requireVerified(u);
+          const a = s.agreements.find((x) => x.id === id); if (!a) fail('NOT_FOUND', 'Acordo não encontrado.');
+          const v = C.editProposal(a, { userId: u.id, terms: t, reason, at: at(), termsHash, expectedVersion });
+          // convites da versão anterior deixam de valer; quem ainda não tem conta recebe o convite da versão nova
+          revoked = C.revokeInvites(a, { at: at(), by: u.id, reason: 'proposal.edited' });
+          await log(s, 'agreement.edited', u.id, a.id, { version: v.no, replaces: v.replaces, before: v.before, after: C.summarizeTerms(t), reason: v.reason, termsHash });
+          const cp = C.counterpartOf(a, u.id);
+          if (cp) {
+            notify(s, cp, { type: 'proposal', title: 'Proposta atualizada', body: `${a.title} · versão ${v.no} substitui a versão ${v.replaces}. Confira antes de aceitar.`, agreementId: a.id, amountCents: t.totalCents || t.amountCents });
+            emit(s, 'negotiation.created', { recipientId: cp, agreementId: a.id, data: { version: v.no, kind: 'edit' } });
+          } else if (a.buyerEmail) {
+            mail(s, a.buyerEmail, 'PACTOX | O combinado tem valor.', 'A proposta para a qual você foi convidado foi atualizada no PACTOX. Crie sua conta com este e-mail para consultar a versão nova.');
+            C.recordInvite(a, { id: uid('inv'), at: at(), by: u.id, channel: 'email', versionNo: v.no });
+          }
+          return a;
+        });
+        if (revoked.length) await runHook('onRevoke', { agreementId: id, invites: revoked, reason: 'proposal.edited' });
+        return out;
+      },
+      async resendInvite(token, id, { expectedVersion } = {}) {
+        let inv = null;
+        const out = await authed(token, async (s, u) => {
+          requireVerified(u);
+          const a = s.agreements.find((x) => x.id === id); if (!a) fail('NOT_FOUND', 'Acordo não encontrado.');
+          C.assertParty(a, u.id);
+          if (a.status === 'cancelled') fail('CANCELLED', 'Proposta cancelada: não há convite para reenviar.');
+          const pv = C.pendingVersion(a);
+          if (a.status !== 'proposed' || !pv) fail('CONFLICT', 'Só uma proposta pendente tem convite para reenviar.');
+          if (pv.authorId !== u.id) fail('FORBIDDEN', 'Só quem fez a proposta reenvia o convite.');
+          if (expectedVersion != null && Number(expectedVersion) !== pv.no) fail('STALE', 'A proposta mudou (agora está na versão ' + pv.no + '). Confira antes de reenviar.');
+          const last = (a.invites || []).filter((i) => i.by === u.id).map((i) => Date.parse(i.at)).sort((x, y) => y - x)[0];
+          if (last && now().getTime() - last < 10 * 60000) fail('RATE_LIMIT', 'Convite reenviado há pouco. Aguarde alguns minutos para reenviar.');
+          C.revokeInvites(a, { at: at(), by: u.id, reason: 'invite.resent' });
+          inv = C.recordInvite(a, { id: uid('inv'), at: at(), by: u.id, channel: a.buyerId ? 'app' : 'email', versionNo: pv.no });
+          const cp = C.counterpartOf(a, u.id);
+          if (cp) notify(s, cp, { type: 'proposal', title: 'Lembrete de proposta', body: `${u.name} lembra: “${a.title}” · versão ${pv.no} aguarda sua resposta.`, agreementId: a.id, key: 'resend:' + inv.id });
+          else mail(s, a.buyerEmail, 'PACTOX | O combinado tem valor.', 'Lembrete: há um convite para consultar uma proposta no PACTOX. Crie sua conta com este e-mail para responder.');
+          await log(s, 'agreement.invite_resent', u.id, a.id, { version: pv.no, inviteId: inv.id, channel: inv.channel });
+          return a;
+        });
+        await runHook('onResend', { agreementId: id, invite: inv });
+        return out;
+      },
       async addNote(token, id, text) {
         return authed(token, async (s, u) => {
           const a = s.agreements.find((x) => x.id === id); if (!a) fail('NOT_FOUND', 'Acordo não encontrado.'); C.assertParty(a, u.id);
+          if (a.status === 'cancelled') fail('CANCELLED', 'Proposta cancelada: o registro fica fechado, só para consulta.');   // t111u (o banco também recusa)
           const t = C.cleanText(text, 500); if (t.length < 2) fail('VALIDATION', 'Escreva uma observação.');
           a.notes.push({ id: uid('note'), by: u.id, at: at(), text: t });
           await log(s, 'agreement.note', u.id, a.id, { text: t });

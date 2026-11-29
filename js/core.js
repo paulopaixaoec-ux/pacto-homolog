@@ -268,6 +268,7 @@
   /** Proposta nova (sem pendência) ou contraproposta (responde à pendência, que vira 'superseded'). */
   function proposeVersion(ag, { userId, terms, reason, at, termsHash }) {
     assertParty(ag, userId);
+    assertNotCancelled(ag);
     if (!['proposed', 'active', 'refused'].includes(ag.status)) fail('CONFLICT', 'Este acordo não aceita novas propostas.');
     if (!ag.buyerId) fail('CONFLICT', 'O comprador ainda não entrou no PACTOX.');
     canRenegotiate(ag);
@@ -290,8 +291,64 @@
     if (ag.status === 'refused') ag.status = 'proposed';
     return v;
   }
+  /* t111u · ciclo da proposta pendente (antes do 1º aceite). Mesmas regras no app e no servidor (este arquivo é copiado para a Edge Function).
+     - Cancelar: só quem fez a proposta pendente (ou quem criou, se ela foi recusada); só ANTES de qualquer versão vigente.
+       Acordo ativo/quitado nunca é cancelado por um lado só (encerramento é proposta que a outra parte aceita).
+       O cancelamento é final: fecha a versão pendente, revoga na hora os convites e bloqueia aceites; versões, aceites e notas ficam (auditoria).
+     - Editar: só o autor da versão pendente; gera a versão seguinte (V2, V3…) e a anterior vira 'superseded' (aceites antigos não valem mais).
+     - Versão otimista: cancelar/editar exigem expectedVersion = nº da versão pendente; aceitar já exige versionNo. Quem chega atrasado recebe STALE. */
+  const CANCELLABLE = ['proposed', 'refused'];
+  function proposalOwner(ag) { const pv = pendingVersion(ag); return pv ? pv.authorId : ag.createdBy || ag.sellerId; }
+  function assertNotCancelled(ag) { if (ag.status === 'cancelled') fail('CANCELLED', 'Esta proposta foi cancelada por quem a fez. Nada mais pode ser aceito ou alterado.'); }
+  function checkExpected(ag, expectedVersion) {
+    const pv = pendingVersion(ag); const cur = pv ? pv.no : ag.versions.length;
+    if (expectedVersion == null || Number(expectedVersion) !== cur) fail('STALE', 'A proposta mudou enquanto você agia (agora está na versão ' + cur + '). Confira e tente de novo.');
+  }
+  function activeInvites(ag) { return (ag.invites || []).filter((i) => i.status === 'active'); }
+  /** Revoga todos os convites ativos do acordo (gancho do PX LINK: quem emitir tokens registra aqui e é avisado pelo api.js). */
+  function revokeInvites(ag, { at, by, reason }) {
+    const out = [];
+    (ag.invites || []).forEach((i) => { if (i.status === 'active') { i.status = 'revoked'; i.revokedAt = at; i.revokedBy = by; i.revokeReason = reason; out.push(i); } });
+    return out;
+  }
+  /** Registra um envio de convite (e-mail do sistema hoje; o PX LINK acrescentará token/validade por gancho). */
+  function recordInvite(ag, { id, at, by, channel, versionNo }) {
+    assertNotCancelled(ag);
+    ag.invites = ag.invites || [];
+    const inv = { id, channel: channel || 'email', at, by, versionNo, status: 'active' };
+    ag.invites.push(inv);
+    return inv;
+  }
+  function cancelProposal(ag, { userId, at, reason, expectedVersion }) {
+    assertParty(ag, userId);
+    assertNotCancelled(ag);
+    if (ag.currentVersion || !CANCELLABLE.includes(ag.status)) fail('FORBIDDEN', 'Acordo já aceito pelas duas partes não pode ser cancelado por um lado só. Proponha o encerramento à outra parte.');
+    checkExpected(ag, expectedVersion);
+    if (proposalOwner(ag) !== userId) fail('FORBIDDEN', 'Só quem fez a proposta pode cancelá-la. Você pode recusar a proposta.');
+    const pv = pendingVersion(ag);
+    if (pv) { pv.status = 'cancelled'; pv.closedAt = at; pv.closedBy = userId; }
+    ag.status = 'cancelled'; ag.cancelledAt = at; ag.cancelledBy = userId; ag.cancelReason = cleanText(reason || '', 300);
+    const revoked = revokeInvites(ag, { at, by: userId, reason: 'proposal.cancelled' });
+    return { version: pv ? pv.no : null, revoked };
+  }
+  function editProposal(ag, { userId, terms, reason, at, termsHash, expectedVersion }) {
+    assertParty(ag, userId);
+    assertNotCancelled(ag);
+    if (ag.status !== 'proposed' || ag.currentVersion) fail('CONFLICT', 'Só uma proposta ainda não aceita pode ser editada. Num acordo ativo, proponha uma mudança.');
+    checkExpected(ag, expectedVersion);
+    const pend = pendingVersion(ag);
+    if (!pend || pend.authorId !== userId) fail('FORBIDDEN', 'Só quem fez a proposta pendente pode editá-la.');
+    if ((ag.billing === 'recurring') !== (terms && terms.mode === 'recurring')) fail('VALIDATION', 'O tipo de cobrança do acordo não pode mudar; crie um novo acordo para converter.');
+    if (ag.billing === 'single' && (terms.count !== 1 || terms.method !== 'none' || terms.downCents || (terms.extras || []).length)) fail('VALIDATION', 'Serviço avulso gera uma única cobrança, sem juros.');
+    const nt = normalizeTerms(terms);
+    pend.status = 'superseded'; pend.closedAt = at; pend.closedBy = userId; pend.supersededBy = 'edit';
+    const v = { no: ag.versions.length + 1, authorId: userId, at, kind: 'edit', change: null, terms: nt, termsHash, reason: cleanText(reason || 'Proposta editada', 300) || 'Proposta editada', before: summarizeTerms(pend.terms), respondsTo: null, replaces: pend.no, status: 'pending', acceptedBy: [{ userId, at, termsHash }] };
+    ag.versions.push(v);
+    return v;
+  }
   function respondVersion(ag, { userId, versionNo, action, reason, at, termsHash, newIds, today }) {
     assertParty(ag, userId);
+    assertNotCancelled(ag);
     const v = pendingVersion(ag);
     if (!v) fail('CONFLICT', 'Não há proposta pendente.');
     if (v.no !== versionNo) fail('STALE', 'Esta versão não é mais a vigente para aceite.');
@@ -991,7 +1048,7 @@
   }
   function passwordProblems(p) {
     const out = [];
-    if (typeof p !== 'string' || p.length < 10) out.push('mínimo de 10 caracteres');
+    if (typeof p !== 'string' || p.length < 12) out.push('mínimo de 12 caracteres');
     if (!/[A-Za-z]/.test(p) || !/\d/.test(p)) out.push('letras e números');
     if (/^(12345|senha|password|qwerty)/i.test(p || '')) out.push('não use senhas óbvias');
     return out;
@@ -1000,7 +1057,7 @@
   return {
     PactoError, fail, brtDate, brtMonth, BRT_TZ, approvedAtOf, receiptMonth, receivedInMonth, isISODate, plusMonths, plusDays, addPeriod, daysBetween, parseMoney, cleanText, isEmail,
     calcPlan, compareReference, isParty, roleOf, counterpartOf, assertParty, openBalance, totals, installmentStatus, remainingOf, OPEN,
-    createAgreement, normalizeInitiatorRole, proposeVersion, respondVersion, pendingVersion, summarizeTerms, normalizeTerms,
+    createAgreement, normalizeInitiatorRole, proposeVersion, respondVersion, pendingVersion, cancelProposal, editProposal, recordInvite, revokeInvites, activeInvites, proposalOwner, summarizeTerms, normalizeTerms,
     sniffType, validateAttachment, MAX_FILE, ALLOWED_TYPES, MAX_CENTS, reportPayment, reviewPayment,
     earlyEligible, earlyCalc, proposeEarly, respondEarly, reportEarlyPayment, reviewEarlyPayment, releaseEarlyLocks, activeEarly,
     consolidationEligible, consolidationSnapshot, consolidationPreview, proposeConsolidation, respondConsolidation,

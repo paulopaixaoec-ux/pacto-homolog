@@ -2,9 +2,15 @@
    Arquivo próprio para não colidir com app.css/empresas.css. */
 
 /* ---------- Voltar ---------- */
-.back-row { margin: 0 0 10px; min-height: 36px; display: flex; align-items: center; }
-.back-btn { min-height: 40px; padding: 6px 12px 6px 6px !important; border-radius: 999px; background: var(--glass); box-shadow: inset 0 0 0 1px var(--line-2); font-size: 14px; }
+.back-row { margin: 0 0 12px; min-height: 44px; display: flex; align-items: center; }
+/* Voltar padrão (único componente: UI.backButton). Toque ≥ 44 px, contraste forte, só tokens da paleta (sem cor fixa); claro e escuro. */
+.back-btn { appearance: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; min-width: 44px; padding: 4px 18px 4px 5px; border-radius: 999px; border: 1px solid var(--line-2); background: linear-gradient(145deg, var(--glass-2), var(--glass)); -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--sat)); backdrop-filter: blur(var(--blur)) saturate(var(--sat)); color: var(--ink); font: inherit; font-size: 15px; font-weight: 750; letter-spacing: -.01em; box-shadow: var(--glass-shadow); cursor: pointer; transition: transform .15s var(--ease), box-shadow .2s, border-color .2s; }
+.back-btn .back-ico { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none; color: var(--brand-petrol, var(--petrol-600)); background: color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 22%, transparent); }
+[data-theme='dark'] .back-btn .back-ico { color: var(--ink); background: color-mix(in srgb, var(--ink) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent); }
+.back-btn:hover { border-color: color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 45%, var(--line-2)); }
 .back-btn:active { transform: scale(.97); }
+.back-btn:focus-visible { outline: 3px solid var(--brand-petrol, var(--petrol-600)); outline-offset: 2px; border-radius: 999px; }
+[data-theme='dark'] .back-btn:focus-visible { outline-color: var(--ink); }
 .px-welcome-back { position: absolute; top: max(12px, env(safe-area-inset-top)); left: 14px; z-index: 5; margin: 0; }
 .px-welcome { position: relative; }
 
@@ -75,10 +81,65 @@
 .px-c-search { position: relative; flex: 1; min-width: 0; }
 .px-c-search > .ico { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 .px-c-search input { width: 100%; min-height: 44px; padding: 10px 14px 10px 40px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--glass-2); color: var(--ink); font-size: 16px; outline: none; }
-.px-c-search input:focus { border-color: var(--petrol-500); box-shadow: 0 0 0 4px rgba(35, 132, 118, .18); }
+.px-c-search input:focus { border-color: var(--brand-petrol, var(--petrol-600)); box-shadow: 0 0 0 4px rgba(35, 132, 118, .18); }
 .px-c-count { margin: 0 0 4px; } .px-c-count:empty { display: none; }
 .px-c-draft { align-items: center; } .px-c-draft span { flex: 1; }
 .px-c-empty { display: grid; justify-items: center; gap: 6px; text-align: center; padding: 26px 12px; color: var(--muted); }
 .px-c-empty b { color: var(--ink); font-size: 15px; }
 .px-row.tall { padding: 12px 4px; min-height: 64px; }
 .px-row:focus-visible { outline: 2px solid var(--lime-strong); outline-offset: -2px; border-radius: 12px; }
+
+/* ===== usabilidade-conta: Segurança em blocos (senha · recuperação · dispositivos · bloqueio). Só tokens da paleta: acompanha as 6 paletas, claro e escuro ===== */
+.sec-card .sec-group { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+.sec-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+.sec-head h3 { margin: 0; font-size: 15px; font-weight: 750; letter-spacing: -.01em; color: var(--ink); }
+.sec-head p { margin: 2px 0 0; }
+.sec-ico, .sess-ico { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; color: var(--brand-petrol, var(--petrol-600)); background: color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 22%, transparent); }
+[data-theme='dark'] .sec-ico, [data-theme='dark'] .sess-ico { color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 16%, transparent); }
+/* campos de senha: mesma altura e alinhados pelo topo; a dica fica numa linha própria abaixo dos dois */
+.pw-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; align-items: start; }
+.pw-grid .field { margin-bottom: 12px; }
+.pw-wrap input { padding-right: 52px; }
+.pw-wrap button { width: 40px; height: 40px; right: 3px; }
+.sec-hint { margin: 0 0 14px; font-size: 12.5px; color: var(--muted); }
+.sec-card .actions { margin-top: 12px; }
+.sec-card .actions .btn { min-height: 44px; }
+/* recuperar o acesso: bloco secundário, hierarquia abaixo de "Alterar senha" */
+.sec-card .sec-recover { padding: 16px; border: 1px solid var(--line-2); border-radius: 18px; background: color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 5%, transparent); }
+[data-theme='dark'] .sec-card .sec-recover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.sec-card .sec-recover .sec-head { margin-bottom: 8px; }
+.sec-card .sec-recover .actions { margin-top: 4px; }
+/* dispositivos conectados */
+.sess-list { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 8px; }
+.sess { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 16px; background: color-mix(in srgb, var(--ink) 3%, transparent); min-width: 0; }
+.sess.current { border-color: color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 50%, var(--line-2)); background: color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 7%, transparent); }
+[data-theme='dark'] .sess.current { border-color: color-mix(in srgb, var(--ink) 34%, var(--line-2)); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.sess-ico { width: 44px; height: 44px; border-radius: 14px; }
+.sess-body { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.sess-t { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-size: 15px; color: var(--ink); }
+.sess-d { font-size: 13.5px; color: var(--ink-2); }
+.sess-w { font-size: 12.5px; color: var(--muted); }
+.pill.here { background: color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 16%, transparent); color: var(--brand-petrol, var(--petrol-600)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 28%, transparent); }
+[data-theme='dark'] .pill.here { background: color-mix(in srgb, var(--ink) 12%, transparent); color: var(--ink); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 22%, transparent); }
+@media (max-width: 640px) { .pw-grid { grid-template-columns: 1fr; } }
+.sec-card .sess-more { margin-top: 8px; min-height: 44px; padding: 0 6px; font-weight: 700; color: var(--ink-2); }
+/* ação principal da Segurança: segue a cor da paleta (--brand-petrol), sem verde fixo */
+.sec-card .btn:not(.ghost):not(.danger):not(.lime) { background: linear-gradient(160deg, color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 86%, #fff), var(--brand-petrol, var(--petrol-600))); color: #fff; }
+[data-theme='dark'] .sec-card .btn:not(.ghost):not(.danger):not(.lime) { background: linear-gradient(160deg, color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 70%, #fff), color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 80%, #000)); }
+
+/* ===== recuperacao-senha: olho de mostrar/ocultar (todos os campos de senha) e confirmação neutra do pedido de link. Só tokens da paleta ===== */
+.pw-wrap .pw-eye { color: var(--muted); cursor: pointer; transition: color .15s ease, background .15s ease; }
+.pw-wrap .pw-eye:hover { color: var(--brand-petrol, var(--petrol-600)); background: color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 10%, transparent); }
+.pw-wrap .pw-eye[aria-pressed='true'] { color: var(--brand-petrol, var(--petrol-600)); }
+[data-theme='dark'] .pw-wrap .pw-eye:hover, [data-theme='dark'] .pw-wrap .pw-eye[aria-pressed='true'] { color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent); }
+.pw-wrap .pw-eye:focus-visible { outline: 2px solid var(--brand-petrol, var(--petrol-600)); outline-offset: 1px; }
+[data-theme='dark'] .pw-wrap .pw-eye:focus-visible { outline-color: var(--ink); }
+.lock-card .pw-wrap { width: 100%; }
+.reset-sent { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; margin: 6px 0 14px; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 30%, var(--line-2)); background: color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 7%, transparent); color: var(--ink); }
+[data-theme='dark'] .reset-sent { border-color: color-mix(in srgb, var(--ink) 22%, var(--line-2)); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.reset-sent b { display: block; font-size: 15px; margin-bottom: 2px; }
+.reset-sent p { margin: 2px 0 0; font-size: 13.5px; color: var(--ink-2); line-height: 1.45; }
+.reset-sent .reset-tip { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+.reset-sent-ico { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 13px; color: var(--brand-petrol, var(--petrol-600)); background: color-mix(in srgb, var(--brand-petrol, var(--petrol-600)) 14%, transparent); }
+[data-theme='dark'] .reset-sent-ico { color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent); }
+.reset-wait { margin: 10px 0 0; font-variant-numeric: tabular-nums; }
