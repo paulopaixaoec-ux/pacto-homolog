@@ -64,13 +64,19 @@
     aura: async () => ({}),   // o PX AURA carrega os próprios dados (js/aura.js)
     _themes: async () => ({ themes: await need('studio.theme.list') }),
   };
+  // int.6.1: erro NÃO dispara nova carga sozinho (antes: desenhar → carregar → erro → desenhar… em laço). Código vencido (> 15 min)
+  // volta para a tela "Confirme que é você"; outro erro fica na tela até a pessoa trocar de aba ou confirmar o código de novo.
+  ST.failed = ST.failed || {};
   function load(tab, force) {
-    if (!force && (ST.data[tab] || ST.loading[tab])) return;
+    if (!force && (ST.data[tab] || ST.loading[tab] || ST.failed[tab])) return;
     ST.loading[tab] = true;
-    LOADERS[tab]().then((d) => { ST.data[tab] = d; ST.err = null; }, (e) => { ST.err = e; })
-      .finally(() => { ST.loading[tab] = false; ST.host && ST.host.render(); });
+    LOADERS[tab]().then((d) => { ST.data[tab] = d; ST.err = null; delete ST.failed[tab]; }, (e) => {
+      ST.err = e;
+      if (e && (e.code === 'MFA_REQUIRED' || e.code === 'MFA_ENROLL_REQUIRED') && ST.who) { ST.who = { ...ST.who, totpFresh: false, mfaEnrolled: e.code !== 'MFA_ENROLL_REQUIRED' && ST.who.mfaEnrolled }; ST.failed = {}; ST.err = null; }
+      else ST.failed[tab] = true;
+    }).finally(() => { ST.loading[tab] = false; ST.host && ST.host.render(); });
   }
-  const invalidate = (...tabs) => { (tabs.length ? tabs : Object.keys(ST.data)).forEach((t) => delete ST.data[t]); };
+  const invalidate = (...tabs) => { (tabs.length ? tabs : Object.keys(ST.data)).forEach((t) => { delete ST.data[t]; delete ST.failed[t]; }); };
 
   /* ---------- ação sensível: justificativa + frase + novo código (servidor confere tudo de novo) ---------- */
   function sensitive({ title, method, phrase, intro, fields = [], collect = () => ({}), danger = false, done }) {
@@ -489,7 +495,7 @@
     const code = h('input', { inputmode: 'numeric', maxlength: '6', placeholder: '••••••', class: 'st-otp' }); const err = h('div', { class: 'err' });
     return h('div', { class: 'st-gate glass-strong' }, h('span', { class: 'st-gate-ic' }, icon('shield', 30)), h('h2', { text: 'Confirme que é você' }),
       h('p', { class: 'muted', text: 'Para abrir o Studio, digite o código do seu autenticador (vale 15 minutos).' + (DEV && !REMOTE() ? ' Prévia local: qualquer 6 dígitos.' : '') }), code, err,
-      h('button', { class: 'btn lime block', on: { click: async () => { try { await stepUp(code.value.trim()); ST.who = await need('studio.whoami'); ST.host.render(); } catch (e) { err.textContent = e.message; } } } }, 'Abrir o Studio'));
+      h('button', { class: 'btn lime block', on: { click: async () => { try { await stepUp(code.value.trim()); ST.who = await need('studio.whoami'); ST.failed = {}; ST.err = null; ST.host.render(); } catch (e) { err.textContent = e.message; } } } }, 'Abrir o Studio'));
   }
 
   /* whoami primeiro; o tema pessoal só é pedido se o servidor disse founder:true */
@@ -541,12 +547,12 @@
   root.PactoStudio = {
     init(host) { ST.host = host; whoami(); },
     refresh() { whoami(); },
-    reset() { clearPersonal(); const AU = root.PactoAura; if (AU) AU.reset(); PERS.themes = {}; ST.who = { founder: false }; ST.data = {}; ST.theme = null; ST.themes = null; },
+    reset() { clearPersonal(); const AU = root.PactoAura; if (AU) AU.reset(); PERS.themes = {}; ST.who = { founder: false }; ST.data = {}; ST.failed = {}; ST.theme = null; ST.themes = null; },
     profileCard,
     get founder() { return !!(ST.who && ST.who.founder); },
     page(sub) {
       const tab = VIEWS[sub] && (sub !== 'aura' || (root.PactoAura && root.PactoAura.enabled)) ? sub : 'visao';
-      const nav = h('nav', { class: 'st-tabs glass', 'aria-label': 'Áreas do Studio' }, TABS.concat(root.PactoAura && root.PactoAura.enabled ? [AURA_TAB] : []).map(([k, ic, l]) => h('button', { class: 'st-tab', 'aria-current': k === tab ? 'page' : null, on: { click: () => ST.host.go('#/studio/' + k) } }, icon(ic, 16), h('span', { text: l }))),
+      const nav = h('nav', { class: 'st-tabs glass', 'aria-label': 'Áreas do Studio' }, TABS.concat(root.PactoAura && root.PactoAura.enabled ? [AURA_TAB] : []).map(([k, ic, l]) => h('button', { class: 'st-tab', 'aria-current': k === tab ? 'page' : null, on: { click: () => { delete ST.failed[k]; ST.err = null; ST.host.go('#/studio/' + k); } } }, icon(ic, 16), h('span', { text: l }))),
         h('span', { class: 'st-tab-sep', 'aria-hidden': 'true' }),
         FUTURE.map(([k, ic, l, et]) => h('span', { class: 'st-tab st-tab-off', role: 'link', 'aria-disabled': 'true', title: l + ' · planejado para a Etapa ' + et + ' (ainda não existe)' }, icon(ic, 16), h('span', { text: l }), h('em', { class: 'st-plan', text: 'Planejado · Etapa ' + et }))));
       const open = ST.who.totpFresh && ST.who.aal2 && ST.who.mfaEnrolled;

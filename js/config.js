@@ -1,4 +1,4 @@
-/* PACTO · configuração pública do cliente (gerada por tools/configure.mjs em 2026-11-29T03:12:59.679Z).
+/* PACTO · configuração pública do cliente (gerada por tools/configure.mjs em 2026-11-29T03:51:10.703Z).
    Só entram valores PÚBLICOS: URL do projeto e chave anon/publishable (protegida por RLS). A service_role NUNCA vai para o navegador. */
 window.PACTO_CONFIG = Object.freeze({
   "mode": "supabase",
